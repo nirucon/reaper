@@ -473,37 +473,46 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
 
 
 def action_self_update() -> int:
-    """Fetch the newest reaper-suite from GitHub, replacing the installed copy."""
-    import base64
-    import json
+    """Fetch the newest reaper-suite from GitHub, replacing the installed copy.
 
-    try:
-        api = f"{core.GITHUB_API}/repos/{SELF_REPO}/contents/scripts?ref={SELF_BRANCH}"
-        data = json.loads(core.http_get_text(api, headers=core.github_headers()))
-    except Exception as exc:  # noqa: BLE001
-        tui.warn(f"Self-update failed: {exc}")
-        return 1
-
+    Files are fetched through the raw media type on the contents endpoint, which
+    returns the file bytes directly. (The default JSON listing sometimes omits
+    `content` entirely, which would otherwise write empty files.)
+    """
     here = Path(__file__).resolve().parent
     updated = 0
-    for item in data if isinstance(data, list) else []:
-        name = item.get("name", "")
-        if name not in {Path(f).name for f in SELF_FILES}:
-            continue
-        try:
-            blob = base64.b64decode(item.get("content", ""))
-        except Exception:  # noqa: BLE001
-            continue
+    checked = 0
+
+    for rel in SELF_FILES:
+        name = Path(rel).name
         dest = here / name
+        url = f"{core.GITHUB_API}/repos/{SELF_REPO}/contents/{rel}?ref={SELF_BRANCH}"
+        try:
+            headers = core.github_headers()
+            headers["Accept"] = "application/vnd.github.raw"
+            blob = core.http_get(url, headers=headers)
+        except core.NetworkError as exc:
+            tui.warn(f"Self-update: {name}: {exc}")
+            continue
+
+        checked += 1
+        # Never overwrite a good file with an empty or truncated download.
+        if len(blob) < 64:
+            tui.warn(f"Self-update: {name} came back too small ({len(blob)} bytes); skipped.")
+            continue
         if dest.exists() and dest.read_bytes() == blob:
             continue
         dest.write_bytes(blob)
-        dest.chmod(0o755 if name.endswith(".py") and not name.endswith("lib.py") else 0o644)
+        dest.chmod(0o755 if name in ("reaper-suite.py", "install.sh") else 0o644)
         updated += 1
+
     if updated:
         tui.ok(f"Updated {updated} file(s). Restart reaper-suite to use them.")
-    else:
+    elif checked:
         tui.info("Already up to date.")
+    else:
+        tui.warn("Self-update could not reach the repository.")
+        return 1
     return 0
 
 
