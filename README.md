@@ -215,45 +215,76 @@ runit service on Void may need one reboot before runsvdir picks it up.
 
 ## Backup and restore
 
-Your REAPER setup — preferences, key maps, presets, FX chains, track and project
-templates, themes and scripts — can be archived and moved between machines.
+Your REAPER setup can be archived and moved between machines. Backups are
+organised **per machine**, so a restore always knows which computer a backup
+came from and which theme was active on it:
 
-- **Before every update** the script snapshots the configuration automatically
-  (once a day), so a bad update can always be undone.
-- **On demand** with `reaper-suite --backup`, from the menu, or on a schedule.
-- **Restore** interactively from the menu, or with `reaper-suite --restore latest`.
-  A safety snapshot of the current configuration is taken before anything is
-  overwritten.
+```
+~/Nextcloud/Backup/
+├── othala/
+│   ├── reaper-settings-2026-10-16.zip          settings, scripts, assets
+│   └── theme-Reapertips_Theme-2026-10-16.zip   the theme in use there
+└── studio/
+    ├── reaper-settings-2026-10-16.zip
+    └── theme-Nirucon_1.2.4-only-darker-buttons-2026-10-16.zip
+```
 
-Backups are written as `reaper-config-<date>.tar.zst` (or `.tar.gz` where
-`zstd` is not installed) to:
+Each run writes up to two plain **`.zip`** archives — easy to open in any file
+manager, no special tooling:
 
-1. `~/Nextcloud/Backup/` when a Nextcloud folder exists — so backups travel
-   between your machines on their own;
-2. otherwise `~/.local/state/reaper-suite/backups/`.
+- **`reaper-settings-<date>.zip`** — preferences, key maps, presets, FX chains,
+  OSC, templates, menus, `Scripts/` and your personal assets under `Data/`.
+- **`theme-<name>-<date>.zip`** — only the colour theme REAPER is currently
+  using, named after it (read from `reaper.ini`).
 
-Each archive carries a `manifest.json` recording the date, host, REAPER version
-and which sections it holds. The newest 10 are kept; older ones are pruned.
+Both carry a `manifest.json` recording the date, host, REAPER version and which
+sections the archive holds. The newest 10 of each are kept; older ones are
+pruned. Where they go:
 
-You choose what goes in a backup, by section:
+1. `~/Nextcloud/<Backup>/<host>/` when a Nextcloud folder exists — so backups
+   travel between your machines on their own;
+2. otherwise `~/.local/state/reaper-suite/backups/<host>/`.
+
+Two things happen automatically, so you rarely need to think about it:
+
+- **Before every update** the script snapshots the settings (once a day), so a
+  bad update can always be undone.
+- **A safety zip of the current settings is taken before any restore.**
+
+### Restoring
+
+From the menu (**Backups → Restore from a backup**), or:
+
+```sh
+reaper-suite --restore latest                          # newest for this machine
+reaper-suite --restore latest --restore-sections settings
+reaper-suite --restore ~/Nextcloud/Backup/othala/theme-Reapertips_Theme-2026-10-16.zip
+```
+
+When the archive comes from a **different machine**, you are told so and asked to
+confirm, because its settings may name another audio device or file paths. A
+theme restore drops the file into `ColorThemes/`; pick it in
+**Options → Themes** in REAPER.
+
+### Choosing what is backed up
 
 | Section | Contents |
 | --- | --- |
-| `settings` | `reaper.ini`, key maps, presets, FX chains, OSC, templates, menus |
-| `themes` | `ColorThemes/` |
+| `settings` | `reaper.ini` (incl. audio device), key maps, presets, FX chains, OSC, templates, menus |
 | `scripts` | `Scripts/` (ReaScript, JSFX and the like) |
 | `custom` | Track icons and other personal resources under `Data/` |
 
-Things REAPER rebuilds for you are left out on purpose: `UserPlugins` (SWS and
-ReaPack are reinstalled by this tool), the ReaPack package index, and the 40 MB
+Themes are handled by their own archive rather than a section. Things REAPER
+rebuilds for you are left out on purpose: `UserPlugins` (SWS and ReaPack are
+reinstalled by this tool), the ReaPack package index, and the 40 MB
 `Data/toolbar_icons` that ship with REAPER.
 
 ```sh
-reaper-suite --backup                              # everything personal
-reaper-suite --backup --backup-sections settings,themes
-reaper-suite --list-backups
-reaper-suite --restore latest
-reaper-suite --restore latest --restore-sections settings
+reaper-suite --backup                              # settings + active theme
+reaper-suite --backup --no-theme                   # settings only
+reaper-suite --backup --backup-sections settings,scripts
+reaper-suite --backup-theme                        # active theme only
+reaper-suite --list-backups                        # grouped per machine
 ```
 
 ## Auto-update

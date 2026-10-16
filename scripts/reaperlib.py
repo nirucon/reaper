@@ -63,13 +63,13 @@ CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) /
 LICENSE_FILENAME = "reaper-license.txt"
 
 # Backup destination. Nextcloud first, so backups travel between machines, with
-# a local state directory as the fallback when there is no sync folder.
+# a local state directory as the fallback when there is no sync folder. Inside,
+# each machine gets its own folder so a restore always finds the right one.
 BACKUP_SUBDIR = "Backup"
 BACKUP_LOCAL_DIR = STATE_DIR / "backups"
-BACKUP_KEEP = 10  # keep the newest N backups, prune the rest
+BACKUP_KEEP = 10  # keep the newest N of each kind, prune the rest
 
-# What a backup covers, grouped in named sections the user can choose between.
-# The split is by how costly each part is to recreate versus how personal it is.
+# What a settings backup covers, grouped in named sections.
 BACKUP_SECTIONS: dict[str, dict] = {
     "settings": {
         "label": "Settings",
@@ -85,11 +85,6 @@ BACKUP_SECTIONS: dict[str, dict] = {
             "LangPack",
         ],
     },
-    "themes": {
-        "label": "Themes",
-        "files": [],
-        "dirs": ["ColorThemes"],
-    },
     "scripts": {
         "label": "Scripts (ReaScript etc.)",
         "files": [],
@@ -104,8 +99,8 @@ BACKUP_SECTIONS: dict[str, dict] = {
     },
 }
 
-# Default selection: everything personal, but not what is rebuilt for us.
-BACKUP_DEFAULT_SECTIONS = ("settings", "themes", "scripts", "custom")
+# Default selection for the settings archive: everything personal.
+BACKUP_DEFAULT_SECTIONS = ("settings", "scripts", "custom")
 
 # Never back these up: they are reinstalled (SWS/ReaPack) or are large caches.
 BACKUP_EXCLUDE_ALWAYS = ("UserPlugins", "ReaPack", "Data/toolbar_icons",
@@ -1887,41 +1882,174 @@ def config_root(prefix: Path | None = None) -> Path:
     return resource_dir(prefix)
 
 
-def backup_dir() -> Path:
-    """Where backups live: ~/Nextcloud/Backup when Nextcloud exists, else local."""
+def host_label() -> str:
+    """A short, filesystem-safe name for this machine, e.g. 'othala'."""
+    name = os.uname().nodename.split(".")[0]
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name).strip("._-")
+    return safe or "machine"
+
+
+def backup_base_dir() -> Path:
+    """Where the per-machine backup folders live."""
     cloud = Path.home() / "Nextcloud"
     if cloud.exists():
-        target = cloud / BACKUP_SUBDIR
-    else:
-        target = BACKUP_LOCAL_DIR
+        return cloud / BACKUP_SUBDIR
+    return BACKUP_LOCAL_DIR
+
+
+def backup_dir(host: str | None = None) -> Path:
+    """This machine's backup folder: <base>/<host>."""
+    return backup_base_dir() / (host or host_label())
+
+
+def _backup_dir_candidates() -> list[Path]:
+    """Every per-machine folder we should look in, newest use first."""
+    dirs = [backup_dir()]
+    if BACKUP_LOCAL_DIR != backup_base_dir() and BACKUP_LOCAL_DIR.exists():
+        # Local fallback plus any host folders already there.
+        dirs.append(BACKUP_LOCAL_DIR / host_label())
+    return dirs
+
+
+def active_theme() -> tuple[str, Path] | None:
+    """Read which colour theme REAPER is using, from reaper.ini.
+
+    Returns (display_name, file) or None. REAPER stores the full path in
+    lastthemefn5, and sometimes only in lasttheme/lastthemefn4 for older keys.
+    """
+    ini = config_root() / "reaper.ini"
+    if not ini.exists():
+        return None
+    text = ini.read_text(errors="replace")
+    for key in ("lastthemefn5", "lastthemefn4", "lastthemefn3", "lastthemefn2", "lastthemefn"):
+        m = re.search(rf"^{key}=(.*)$", text, re.MULTILINE)
+        if not m:
+            continue
+        path = Path(m.group(1).strip())
+        if path.exists():
+            name = path.stem
+            # A .ReaperThemeZip's stem still ends in '.ReaperTheme', trim it.
+            name = re.sub(r"\.ReaperTheme$", "", name)
+            return name, path
+    return None
+
+
+def create_backup(*, root: Path | None = None, sections: tuple[str, ...] | list[str] | None = None,
+                  note: str = "", host: str | None = None) -> Path:
+    """Write a zip of the chosen settings sections into this machine's folder.
+
+    Returns the path to the archive. A manifest.json goes in first so a restore
+    knows what the archive holds and when it was taken.
+    """
+    import zipfile
+
+    root = root or config_root()
+    if not root.exists():
+        raise RuntimeError(f"No REAPER configuration at {root}")
+    sections = tuple(sections or BACKUP_DEFAULT_SECTIONS)
+
+    target_dir = backup_dir(host)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    stamp = time.strftime("%Y-%m-%d")
+    target = _unique_path(target_dir / f"reaper-settings-{stamp}.zip")
+
+    wanted = collect_backup_paths(root, sections)
+    manifest = {
+        "tool": "reaper-suite",
+        "kind": "settings",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "host": os.uname().nodename,
+        "distro": detect_distro().id,
+        "reaper_version": installed_reaper_tarball() or installed_reaper_package(detect_distro()) or "",
+        "resource_dir": str(root),
+        "sections": list(sections),
+        "note": note,
+        "entries": [str(p.relative_to(root)) for p in wanted],
+    }
+
+    tmp = target.with_name(target.name + ".part")
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        for path in wanted:
+            _zip_add(zf, path, root)
+    tmp.replace(target)
+
+    _prune_backups(target_dir)
     return target
 
 
-def backup_filename(when: float | None = None, compressor: str = "zst") -> str:
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(when or time.time()))
-    ext = "tar.zst" if compressor == "zst" else "tar.gz"
-    return f"reaper-config-{stamp}.{ext}"
+def create_theme_backup(*, root: Path | None = None, host: str | None = None) -> Path | None:
+    """Write a zip of just the theme REAPER is currently using.
+
+    Returns the archive path, or None when no active theme can be found.
+    """
+    import zipfile
+
+    root = root or config_root()
+    found = active_theme()
+    if not found:
+        return None
+    theme_name, theme_file = found
+
+    target_dir = backup_dir(host)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", theme_name).strip("._-") or "theme"
+    stamp = time.strftime("%Y-%m-%d")
+    target = _unique_path(target_dir / f"theme-{safe}-{stamp}.zip")
+
+    manifest = {
+        "tool": "reaper-suite",
+        "kind": "theme",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "host": os.uname().nodename,
+        "theme": theme_name,
+        "source": str(theme_file),
+    }
+
+    tmp = target.with_name(target.name + ".part")
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        zf.write(theme_file, arcname=theme_file.name)
+        # A theme may also carry unpacked side-car files under ColorThemes/<name>/.
+        side = theme_file.parent / theme_file.stem
+        if side.is_dir():
+            for item in side.rglob("*"):
+                if item.is_file():
+                    zf.write(item, arcname=str(item.relative_to(theme_file.parent)))
+    tmp.replace(target)
+
+    _prune_backups(target_dir)
+    return target
 
 
-def unique_backup_path(directory: Path, *, compressor: str = "zst") -> Path:
-    """A backup filename that does not collide with an existing archive."""
-    base = backup_filename(compressor=compressor)  # reaper-config-<stamp>.tar.zst
-    target = directory / base
-    if not target.exists():
-        return target
-    # Split into reaper-config-<stamp> and .tar.zst
-    stem = base[:-len(".tar.zst" if base.endswith(".tar.zst") else ".tar.gz")]
-    ext = base[len(stem):]
+def _zip_add(zf, path: Path, root: Path) -> None:
+    """Add a file or a whole directory tree to a zip, preserving structure."""
+    if path.is_dir():
+        for item in sorted(path.rglob("*")):
+            if item.is_file():
+                try:
+                    zf.write(item, arcname=str(item.relative_to(root)))
+                except OSError:
+                    continue
+    else:
+        try:
+            zf.write(path, arcname=str(path.relative_to(root)))
+        except OSError:
+            pass
+
+
+def _unique_path(path: Path) -> Path:
+    """Append -2, -3 ... before the extension until the name is free."""
+    if not path.exists():
+        return path
     n = 2
     while True:
-        candidate = directory / f"{stem}-{n}{ext}"
+        candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
         if not candidate.exists():
             return candidate
         n += 1
-
-
-def _has_zstd() -> bool:
-    return have("zstd") is not None
 
 
 def collect_backup_paths(root: Path, sections: tuple[str, ...] | list[str]) -> list[Path]:
@@ -1940,195 +2068,126 @@ def collect_backup_paths(root: Path, sections: tuple[str, ...] | list[str]) -> l
     return wanted
 
 
-def create_backup(root: Path | None = None, *, sections: tuple[str, ...] | list[str] | None = None,
-                  note: str = "", compressor: str | None = None) -> Path:
-    """Write a compressed archive of the chosen config sections.
-
-    Returns the path to the archive. A small manifest.json goes in first so a
-    restore knows what the archive holds and when it was taken.
-    """
-    root = root or config_root()
-    if not root.exists():
-        raise RuntimeError(f"No REAPER configuration at {root}")
-    sections = tuple(sections or BACKUP_DEFAULT_SECTIONS)
-
-    if compressor is None:
-        compressor = "zst" if _has_zstd() else "gz"
-
-    target_dir = backup_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = unique_backup_path(target_dir, compressor=compressor)
-
-    wanted = collect_backup_paths(root, sections)
-    manifest = {
-        "tool": "reaper-suite",
-        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "host": os.uname().nodename,
-        "distro": detect_distro().id,
-        "reaper_version": installed_reaper_tarball() or installed_reaper_package(detect_distro()) or "",
-        "resource_dir": str(root),
-        "sections": list(sections),
-        "note": note,
-        "entries": [str(p.relative_to(root)) for p in wanted],
-    }
-
-    tmp = target.with_suffix(target.suffix + ".part")
-    mode = "w:zst" if compressor == "zst" else "w:gz"
-    # tarfile gained zstd support only in 3.14; fall back to the zstd binary.
-    supports_zstd = sys.version_info >= (3, 14)
-    if compressor == "zst" and not supports_zstd:
-        return _create_backup_with_cli(root, target, wanted, manifest)
-
-    with tarfile.open(tmp, mode) as tar:
-        _add_manifest(tar, manifest)
-        for p in wanted:
-            tar.add(p, arcname=str(p.relative_to(root)), recursive=True)
-    tmp.replace(target)
-
-    _prune_backups(target_dir)
-    return target
-
-
-def _create_backup_with_cli(root: Path, target: Path, wanted: list[Path],
-                            manifest: dict) -> Path:
-    """Use the external zstd binary, for Pythons without tarfile zstd support."""
-    tmp_manifest = root / ".reaper-suite-manifest.json"
+def _read_zip_manifest(archive: Path) -> dict | None:
+    import zipfile
     try:
-        tmp_manifest.write_text(json.dumps(manifest, indent=2))
-        args = ["tar", "--zstd", "-cf", str(target)] + \
-               ["-C", str(root), tmp_manifest.name] + \
-               [str(p.relative_to(root)) for p in wanted]
-        proc = run(args)
-        if proc.returncode != 0:
-            raise RuntimeError(f"tar failed: {proc.stderr.strip()}")
-    finally:
-        tmp_manifest.unlink(missing_ok=True)
-    _prune_backups(target.parent)
-    return target
+        with zipfile.ZipFile(archive) as zf:
+            if "manifest.json" not in zf.namelist():
+                return None
+            return json.loads(zf.read("manifest.json"))
+    except (OSError, zipfile.BadZipFile, ValueError):
+        return None
 
 
-def _add_manifest(tar: tarfile.TarFile, manifest: dict) -> None:
-    import io
-    data = json.dumps(manifest, indent=2).encode()
-    info = tarfile.TarInfo(name=".reaper-suite-manifest.json")
-    info.size = len(data)
-    info.mtime = int(time.time())
-    tar.addfile(info, io.BytesIO(data))
-
-
-def list_backups() -> list[dict]:
-    """Every backup archive we can see, newest first, with its manifest."""
+def list_backups(*, host: str | None = None) -> list[dict]:
+    """Every backup we can see, newest first, each tagged with its kind and host."""
     found: list[dict] = []
-    dirs = [backup_dir()]
-    if BACKUP_LOCAL_DIR != backup_dir():
-        dirs.append(BACKUP_LOCAL_DIR)
-    seen = set()
+
+    # Look in this machine's folder, then in any sibling host folders, so a
+    # restore can pull another machine's setup on purpose.
+    base = backup_base_dir()
+    dirs: list[Path] = [backup_dir(host)] if host else _backup_dir_candidates()
+    if base.exists() and host is None:
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and child not in dirs:
+                dirs.append(child)
+
+    seen: set[Path] = set()
     for d in dirs:
         if not d.exists():
             continue
-        for path in sorted(d.glob("reaper-config-*.tar.*"), reverse=True):
+        # Only our own archives: the folder may hold backups from other tools.
+        candidates = sorted(list(d.glob("reaper-settings-*.zip"))
+                            + list(d.glob("theme-*.zip")), reverse=True)
+        for path in candidates:
             if path in seen:
                 continue
             seen.add(path)
-            entry = {"path": path, "created": "", "sections": [], "note": "",
-                     "reaper_version": "", "host": ""}
-            manifest = read_backup_manifest(path)
+            entry = {"path": path, "created": "", "kind": "", "sections": [],
+                     "note": "", "host": "", "theme": "", "reaper_version": ""}
+            manifest = _read_zip_manifest(path)
             if manifest:
-                entry.update({k: manifest.get(k, entry.get(k)) for k in entry if k != "path"})
-            else:
+                entry.update({k: manifest.get(k, entry[k]) for k in entry if k != "path"})
+            if not entry["created"]:
                 entry["created"] = time.strftime("%Y-%m-%d %H:%M:%S",
                                                  time.localtime(path.stat().st_mtime))
+            if not entry["kind"]:
+                entry["kind"] = "theme" if path.name.startswith("theme-") else "settings"
+            if not entry["host"]:
+                entry["host"] = d.name
             entry["size"] = path.stat().st_size
             found.append(entry)
+
     found.sort(key=lambda e: e.get("created") or "", reverse=True)
     return found
 
 
-def read_backup_manifest(path: Path) -> dict | None:
-    """Read just the manifest from an archive, without extracting everything."""
-    try:
-        with _open_backup(path) as tar:
-            member = tar.next()
-            while member is not None and member.name != ".reaper-suite-manifest.json":
-                member = tar.next()
-            if member is None:
-                return None
-            return json.loads(tar.extractfile(member).read())
-    except (OSError, tarfile.TarError, ValueError, RuntimeError):
-        return None
-
-
-@contextlib.contextmanager
-def _open_backup(path: Path):
-    """Open a backup archive transparently (.tar.zst or .tar.gz).
-
-    tarfile reads zstd only from Python 3.14; before that the zstd binary
-    decompresses into a temporary tar that we read and then remove.
-    """
-    if str(path).endswith(".zst") and sys.version_info < (3, 14):
-        if not have("zstd"):
-            raise RuntimeError(
-                "This backup is zstd-compressed and needs either Python 3.14+ "
-                "or the zstd program to open.")
-        fd, tmp_name = tempfile.mkstemp(suffix=".tar", dir=str(CACHE_DIR / "tmp")
-                                        if (CACHE_DIR / "tmp").exists() else None)
-        os.close(fd)
-        tmp = Path(tmp_name)
-        try:
-            with open(tmp, "wb") as fh:
-                proc = subprocess.run(["zstd", "-dc", str(path)], stdout=fh)
-            if proc.returncode != 0:
-                raise RuntimeError("zstd could not decompress the backup")
-            with tarfile.open(tmp, "r:") as tar:
-                yield tar
-        finally:
-            tmp.unlink(missing_ok=True)
-        return
-
-    mode = "r:zst" if str(path).endswith(".zst") else "r:gz"
-    with tarfile.open(path, mode) as tar:
-        yield tar
-
-
 def restore_backup(archive: Path, *, sections: tuple[str, ...] | list[str] | None = None,
                    root: Path | None = None) -> tuple[list[str], Path | None]:
-    """Restore a backup over the current config.
+    """Restore a settings or theme zip over the current configuration.
 
-    Takes a safety backup of the current config first, then extracts the chosen
-    sections. Returns (restored_relative_paths, safety_backup_path).
+    Takes a safety backup of the current settings first, then extracts. Returns
+    (restored_relative_paths, safety_backup_path).
     """
+    import zipfile
+
     root = root or config_root()
     root.mkdir(parents=True, exist_ok=True)
 
-    manifest = read_backup_manifest(archive) or {}
-    want = tuple(sections or manifest.get("sections") or BACKUP_DEFAULT_SECTIONS)
+    manifest = _read_zip_manifest(archive) or {}
+    kind = manifest.get("kind", "")
 
-    # Safety net: snapshot what is there now, whatever it is.
+    # Safety net: snapshot the settings as they are now.
     safety: Path | None = None
-    if any(root.iterdir()) if root.exists() else False:
+    if any(root.iterdir()):
         try:
-            safety = create_backup(root, sections=BACKUP_DEFAULT_SECTIONS,
-                                   note="automatic pre-restore snapshot")
+            safety = create_backup(root=root, note="automatic pre-restore snapshot")
         except RuntimeError:
             safety = None
 
     restored: list[str] = []
-    with _open_backup(archive) as tar:
-        for member in tar.getmembers():
-            if member.name == ".reaper-suite-manifest.json":
+    with zipfile.ZipFile(archive) as zf:
+        for name in zf.namelist():
+            if name == "manifest.json" or name.endswith("/"):
                 continue
-            top = member.name.split("/", 1)[0]
-            # Match a member to a section by its relative path.
-            if not _member_in_sections(member.name, want):
-                continue
+            # A theme archive drops its file into ColorThemes; a settings archive
+            # restores to the same relative path it came from.
+            if kind == "theme":
+                target = root / "ColorThemes" / Path(name).name
+            elif sections:
+                if not _member_in_sections(name, sections):
+                    continue
+                target = root / name
+            else:
+                target = root / name
             # Guard against path traversal.
-            target = (root / member.name).resolve()
-            if not str(target).startswith(str(root.resolve()) + os.sep) and target != root.resolve():
+            resolved = target.resolve()
+            if not str(resolved).startswith(str(root.resolve()) + os.sep) \
+                    and resolved != root.resolve():
                 continue
-            tar.extract(member, root)
-            restored.append(top)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(name) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            restored.append(str(target.relative_to(root)))
 
     return sorted(set(restored)), safety
+
+
+def activate_theme(theme_file: Path) -> bool:
+    """Point REAPER's configuration at a restored theme file."""
+    ini = config_root() / "reaper.ini"
+    if not ini.exists() or not theme_file.exists():
+        return False
+    text = ini.read_text(errors="replace")
+    if re.search(r"^lastthemefn5=.*$", text, re.MULTILINE):
+        text = re.sub(r"^lastthemefn5=.*$", f"lastthemefn5={theme_file}", text, flags=re.MULTILINE)
+    else:
+        text += f"\nlastthemefn5={theme_file}\n"
+    try:
+        ini.write_text(text)
+        return True
+    except OSError:
+        return False
 
 
 def _member_in_sections(name: str, sections: tuple[str, ...] | list[str]) -> bool:
@@ -2143,13 +2202,14 @@ def _member_in_sections(name: str, sections: tuple[str, ...] | list[str]) -> boo
 
 
 def _prune_backups(directory: Path) -> None:
-    """Keep only the newest BACKUP_KEEP archives."""
-    archives = sorted(directory.glob("reaper-config-*.tar.*"), reverse=True)
-    for old in archives[BACKUP_KEEP:]:
-        try:
-            old.unlink()
-        except OSError:
-            pass
+    """Keep only the newest BACKUP_KEEP of each kind in this folder."""
+    for prefix in ("reaper-settings-", "theme-"):
+        archives = sorted(directory.glob(f"{prefix}*.zip"), reverse=True)
+        for old in archives[BACKUP_KEEP:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
 
 def backup_is_due() -> bool:

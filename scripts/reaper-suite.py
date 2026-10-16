@@ -194,7 +194,7 @@ def action_install(distro: core.Distro, *, tools: list[str], force_tarball: bool
     if pkg_tools:
         if not core.can_elevate():
             if not quiet:
-                tui.warn("No sudo/doas available — cannot use the package manager.")
+                tui.warn("No sudo/doas available - cannot use the package manager.")
             use_pkg = {t: False for t in tools}
             pkg_tools = []
         else:
@@ -318,7 +318,7 @@ def ensure_license(*, prefix: Path | None = None, quiet: bool = False,
 
 def _license_reminder() -> None:
     print()
-    tui.warn("No REAPER licence is installed — REAPER will run in evaluation mode.")
+    tui.warn("No REAPER licence is installed - REAPER will run in evaluation mode.")
     print("  Put your licence file at one of these locations and re-run:")
     for path in core.license_search_paths()[:3]:
         print(f"    • {path}")
@@ -355,72 +355,169 @@ def _human_size(n: int) -> str:
 
 
 def action_backup(*, sections: tuple[str, ...] | None = None, quiet: bool = False,
-                  note: str = "") -> Path | None:
-    """Create a backup of the REAPER configuration."""
+                  note: str = "", theme: bool = True) -> list[Path]:
+    """Create the settings zip, and by default a zip of the active theme too.
+
+    Both go into this machine's own folder under the backup location. Returns
+    the archives that were written.
+    """
+    written: list[Path] = []
     try:
         dest = core.create_backup(sections=sections, note=note)
-    except core.NetworkError as exc:  # pragma: no cover - defensive
-        tui.warn(str(exc))
-        return None
+        written.append(dest)
+        if not quiet:
+            tui.ok(f"Settings -> {dest}  ({_human_size(dest.stat().st_size)})")
     except Exception as exc:  # noqa: BLE001
-        tui.warn(f"Backup failed: {exc}")
-        return None
-    core.mark_backed_up()
-    if not quiet:
-        tui.ok(f"Backup → {dest}  ({_human_size(dest.stat().st_size)})")
-    return dest
+        tui.warn(f"Settings backup failed: {exc}")
+
+    if theme:
+        try:
+            tdest = core.create_theme_backup()
+            if tdest:
+                written.append(tdest)
+                if not quiet:
+                    tui.ok(f"Theme    -> {tdest}  ({_human_size(tdest.stat().st_size)})")
+            elif not quiet:
+                tui.dim("No active theme found to back up (set one in REAPER first).")
+        except Exception as exc:  # noqa: BLE001
+            tui.warn(f"Theme backup failed: {exc}")
+
+    if written:
+        core.mark_backed_up()
+    elif not quiet:
+        tui.warn("Nothing was backed up.")
+    return written
+
+
+def action_backup_menu() -> int:
+    """The backup sub-menu: create, choose sections, theme only, list, restore."""
+    while True:
+        backups = core.list_backups()
+        theme = core.active_theme()
+
+        rows = [
+            ("This machine", core.host_label(), "info"),
+            ("Location", str(core.backup_dir()), "info"),
+            ("Archives", str(len(backups)), "ok" if backups else "info"),
+            ("Active theme", theme[0] if theme else "none set", "ok" if theme else "warn"),
+        ]
+        for b in backups[:6]:
+            rows.append((b.get("host", "") + " " + b.get("kind", ""),
+                         _backup_label(b)[:60], "info"))
+
+        options = [
+            ("Back up settings and theme", "all"),
+            ("Back up selected sections", "sections"),
+            ("Back up the active theme only", "theme"),
+            ("List all backups", "list"),
+            ("Restore from a backup", "restore"),
+            ("Back", "back"),
+        ]
+        choice = tui.status_screen(
+            rows,
+            title="Backups",
+            subtitle="Per-machine folders under the backup location",
+            actions=[label for label, _ in options],
+        )
+        if choice is None:
+            return 0
+        act = options[choice][1]
+
+        if act == "back":
+            return 0
+        if act == "all":
+            action_backup()
+        elif act == "sections":
+            available = list(core.BACKUP_DEFAULT_SECTIONS)
+            picked = tui.checklist(available, preselected=available,
+                                   title="Sections to back up")
+            if picked:
+                action_backup(sections=tuple(picked), theme=False)
+        elif act == "theme":
+            action_backup(sections=(), theme=True)
+        elif act == "list":
+            action_list_backups()
+        elif act == "restore":
+            action_restore()
+        tui.pause()
+
+
+def _backup_label(b: dict) -> str:
+    created = (b.get("created") or "?")[:16].replace("T", " ")
+    size = _human_size(b.get("size", 0))
+    host = b.get("host") or "?"
+    kind = b.get("kind") or "settings"
+    if kind == "theme":
+        return f"{created}  [{host}]  theme: {b.get('theme') or '?'}  {size}"
+    ver = b.get("reaper_version") or "?"
+    secs = ",".join(b.get("sections") or [])
+    return f"{created}  [{host}]  settings (REAPER {ver})  [{secs}]  {size}"
 
 
 def action_restore(*, interactive: bool = True) -> int:
     backups = core.list_backups()
     tui.header("Restore REAPER configuration")
+    tui.kv("This machine", f"{core.host_label()}  ({core.backup_dir()})")
+    print()
     if not backups:
         tui.warn("No backups found.")
-        tui.dim(f"Letaplats: {core.backup_dir()}")
         return 1
 
-    labels = []
-    for b in backups[:20]:
-        created = b.get("created") or "?"
-        ver = b.get("reaper_version") or "?"
-        secs = ",".join(b.get("sections") or [])
-        size = _human_size(b.get("size", 0))
-        labels.append(f"{created}  REAPER {ver}  [{secs}]  {size}")
+    labels = [_backup_label(b) for b in backups[:30]]
     for line in labels:
-        print(f"  • {line}")
+        print(f"  - {line}")
     print()
 
     if not interactive:
         return 0
-    choice = tui.select_one(labels + ["Avbryt"])
+    choice = tui.select_one(labels + ["Cancel"])
     if choice is None or choice == len(labels):
-        tui.info("Avbrutet.")
+        tui.info("Cancelled.")
         return 0
     chosen = backups[choice]
 
-    # Let the user pick which sections to restore.
-    available = chosen.get("sections") or list(core.BACKUP_DEFAULT_SECTIONS)
-    picked = tui.checklist(available, preselected=available)
-    if not picked:
-        tui.info("No sections selected - cancelled.")
-        return 0
+    # Warn when the archive comes from a different machine, since it may carry
+    # that machine's audio device and paths.
+    here = core.host_label()
+    src_host = chosen.get("host") or "?"
+    if src_host and src_host.split(".")[0] != here:
+        print()
+        tui.warn(f"This backup is from '{src_host}', not '{here}'.")
+        tui.dim("Its settings may name a different audio device or file paths.")
+        if not tui.confirm("Restore it anyway?", default=False):
+            tui.info("Cancelled.")
+            return 0
+
+    kind = chosen.get("kind") or "settings"
+    sections: tuple[str, ...] | None = None
+    if kind == "settings":
+        available = chosen.get("sections") or list(core.BACKUP_DEFAULT_SECTIONS)
+        picked = tui.checklist(available, preselected=available,
+                               title="Sections to restore")
+        if not picked:
+            tui.info("No sections selected - cancelled.")
+            return 0
+        sections = tuple(picked)
 
     print()
-    tui.warn(f"This overwrites the current {', '.join(picked)} in {core.config_root()}.")
-    tui.dim("A safety copy of the current configuration is taken first.")
+    tui.warn(f"This overwrites the current {kind} in {core.config_root()}.")
+    tui.dim("A safety copy of the current settings is taken first.")
     if not tui.confirm("Continue with the restore?"):
-        tui.info("Avbrutet.")
+        tui.info("Cancelled.")
         return 0
 
     try:
-        restored, safety = core.restore_backup(chosen["path"], sections=tuple(picked))
+        restored, safety = core.restore_backup(chosen["path"], sections=sections)
     except Exception as exc:  # noqa: BLE001
         tui.warn(f"Restore failed: {exc}")
         return 1
 
-    tui.ok(f"Restored: {', '.join(restored)}")
+    tui.ok(f"Restored {len(restored)} item(s).")
     if safety:
         tui.dim(f"Safety copy of the previous state: {safety}")
+    if kind == "theme":
+        target = core.config_root() / "ColorThemes" / Path(chosen["path"]).name
+        tui.dim("Use Options > Themes in REAPER to switch to it.")
     tui.dim("Restart REAPER for the changes to take effect.")
     return 0
 
@@ -428,19 +525,25 @@ def action_restore(*, interactive: bool = True) -> int:
 def action_list_backups() -> int:
     backups = core.list_backups()
     tui.header("REAPER backups")
-    tui.kv("Location", str(core.backup_dir()))
+    tui.kv("This machine", core.host_label())
+    tui.kv("Location", str(core.backup_base_dir()))
     print()
-    if not backups:
+
+    # Group by host so the per-machine folders are obvious.
+    by_host: dict[str, list[dict]] = {}
+    for b in backups:
+        by_host.setdefault(b.get("host") or "?", []).append(b)
+
+    if not by_host:
         tui.dim("No backups yet. Run --backup to create one.")
         return 0
-    for b in backups:
-        created = b.get("created") or "?"
-        ver = b.get("reaper_version") or "?"
-        secs = ",".join(b.get("sections") or [])
-        size = _human_size(b.get("size", 0))
-        note = f"  — {b['note']}" if b.get("note") else ""
-        print(f"  • {created}  REAPER {ver}  [{secs}]  {size}{note}")
-        print(f"    {tui.C.dim(str(b['path']))}")
+
+    for host in sorted(by_host):
+        marker = "" if host.split(".")[0] == core.host_label() else tui.C.dim("  (other machine)")
+        print(f"  {tui.C.bold(host)}{marker}")
+        for b in by_host[host]:
+            print(f"    {_backup_label(b)}")
+        print()
     return 0
 
 
@@ -455,7 +558,7 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
     else:
         archive = Path(archive_arg).expanduser()
     if not archive.exists():
-        tui.warn(f"Hittar ingen backup: {archive}")
+        tui.warn(f"No such backup: {archive}")
         return 1
 
     sections = None
@@ -466,7 +569,7 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
     except Exception as exc:  # noqa: BLE001
         tui.warn(f"Restore failed: {exc}")
         return 1
-    tui.ok(f"Restored from {archive.name}: {', '.join(restored)}")
+    tui.ok(f"Restored {len(restored)} item(s) from {archive.name}.")
     if safety:
         tui.dim(f"Safety copy of the previous state: {safety}")
     return 0
@@ -489,18 +592,18 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
     if pkg_keys:
         names = [core.PLUGIN_CATALOG[k].packages[distro.id] for k in pkg_keys]
         if not core.can_elevate():
-            tui.warn("No sudo/doas available — cannot install these from packages.")
+            tui.warn("No sudo/doas available - cannot install these from packages.")
         else:
             to_install = [n for k, n in zip(pkg_keys, names) if not core.package_installed(distro, n)]
             if to_install:
                 if not quiet:
-                    tui.info(f"Installerar: {', '.join(to_install)}")
+                    tui.info(f"Installing: {', '.join(to_install)}")
                 if core.install_packages(distro, to_install, noninteractive=quiet):
                     for k, n in zip(pkg_keys, names):
                         if core.package_installed(distro, n) and not quiet:
                             tui.ok(f"{core.PLUGIN_CATALOG[k].name}")
                 else:
-                    tui.warn("Paketinstallationen misslyckades.")
+                    tui.warn("The package install failed.")
                     rc = 1
             elif not quiet:
                 for k in pkg_keys:
@@ -514,7 +617,7 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
             if not quiet:
                 tui.info(f"Installing {p.name} from the AUR...")
             if not core.install_aur_packages([p.aur], noninteractive=quiet):
-                tui.warn(f"{p.name}: AUR-installationen misslyckades.")
+                tui.warn(f"{p.name}: the AUR install failed.")
                 rc = 1
 
     # Upstream releases.
@@ -535,7 +638,7 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
                 tui.info(f"Fetching {p.name} {version}...")
             core.install_plugin_release(p, version, url)
             if not quiet:
-                tui.ok(f"{p.name} {version} → ~/.local/lib")
+                tui.ok(f"{p.name} {version} -> ~/.local/lib")
         except Exception as exc:  # noqa: BLE001
             tui.warn(f"{p.name}: {exc}")
             rc = 1
@@ -562,7 +665,7 @@ def action_plugins_list(distro: core.Distro) -> int:
         installed = core.plugin_installed(distro, k)
         mark = tui.C.green("✓") if installed else tui.C.dim("·")
         how = {
-            "package": "paket", "aur": "AUR", "release": "release", "": "saknas",
+            "package": "package", "aur": "AUR", "release": "download", "": "unavailable",
         }.get(methods.get(k, ""), "?")
         state = tui.C.green("installed") if installed else tui.C.dim(how)
         print(f"  {mark} {p.name:<18} {p.category:<11} {state}")
@@ -575,8 +678,8 @@ def action_plugins_menu(distro: core.Distro) -> int:
     labels = []
     for k in core.PLUGIN_ORDER:
         p = core.PLUGIN_CATALOG[k]
-        how = {"package": "paket", "aur": "AUR", "release": "release", "": "saknas"}.get(methods.get(k, ""), "?")
-        labels.append(f"{p.name} — {p.category} ({how})")
+        how = {"package": "package", "aur": "AUR", "release": "download", "": "unavailable"}.get(methods.get(k, ""), "?")
+        labels.append(f"{p.name} - {p.category} ({how})")
     picked = tui.checklist(labels, preselected=[labels[i] for i, k in enumerate(core.PLUGIN_ORDER)
                                                 if not core.plugin_installed(distro, k) and methods.get(k)])
     keys = [core.PLUGIN_ORDER[i] for i, lbl in enumerate(labels) if lbl in picked]
@@ -595,7 +698,7 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
     # 1. Wine
     if not status["wine"]:
         if not quiet:
-            tui.info("Installerar Wine…")
+            tui.info("Installing Wine...")
         if not core.install_wine(distro, staging=wine_staging, noninteractive=quiet):
             tui.warn("Could not install Wine automatically - install it by hand.")
             rc = 1
@@ -608,7 +711,7 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
         todo = [n for n in names if not core.package_installed(distro, n)]
         if todo and core.can_elevate():
             if not quiet:
-                tui.info(f"Installerar {', '.join(todo)}…")
+                tui.info(f"Installing {', '.join(todo)}...")
             core.install_packages(distro, todo, noninteractive=quiet)
     if not core._yabridge_bin_dir():
         rel = core.latest_yabridge()
@@ -632,7 +735,7 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
     if core._yabridgectl_path():
         if core.yabridgectl_configure(verbose=not quiet):
             if not quiet:
-                tui.ok("yabridgectl-synk klar — bridgade plugins syns nu i REAPER.")
+                tui.ok("yabridgectl sync done - bridged plugins now show up in REAPER.")
         else:
             tui.warn("yabridgectl sync failed (run it by hand afterwards).")
             rc = 1
@@ -655,11 +758,11 @@ def _windows_vst_guide(distro: core.Distro) -> None:
     print(f"       {tui.C.dim('wine /path/to/plugin-installer.exe')}")
     print(f"  3. Let yabridgectl find it and build the bridges:")
     print(f"       {tui.C.dim('yabridgectl sync')}")
-    print(f"  4. Starta REAPER — pluginen dyker upp under VST3/VST.")
+    print(f"  4. Start REAPER - the plugin appears under VST3/VST.")
     print()
     dirs = core.windows_plugin_dirs()
     if dirs:
-        tui.kv("Wine-pluginmappar", "")
+        tui.kv("Wine plugin folders", "")
         for d in dirs:
             print(f"      {tui.C.dim(str(d))}")
     else:
@@ -669,15 +772,15 @@ def _windows_vst_guide(distro: core.Distro) -> None:
 def action_windows_vst_status(distro: core.Distro) -> int:
     status = core.windows_vst_status()
     tui.header("Windows VST support (yabridge)")
-    tui.kv("Wine", status["wine"] or tui.C.yellow("saknas"))
-    tui.kv("yabridge", status["yabridge"] or tui.C.yellow("saknas"))
-    tui.kv("yabridgectl", status["yabridgectl"] or tui.C.yellow("saknas"))
+    tui.kv("Wine", status["wine"] or tui.C.yellow("missing"))
+    tui.kv("yabridge", status["yabridge"] or tui.C.yellow("missing"))
+    tui.kv("yabridgectl", status["yabridgectl"] or tui.C.yellow("missing"))
     ver = core.installed_yabridge_version(distro)
     tui.kv("Version", ver or tui.C.dim("unknown"))
     print()
     dirs = core.windows_plugin_dirs()
     if dirs:
-        tui.kv("Wine-pluginmappar", "")
+        tui.kv("Wine plugin folders", "")
         for d in dirs:
             print(f"      {d}")
     else:
@@ -690,15 +793,15 @@ def action_full_setup(distro: core.Distro) -> int:
 
     Installs/updates REAPER, SWS and ReaPack, the recommended plugins, the
     Windows-plugin bridge, applies the audio optimisations, and installs the
-    licence — each step confirmed, so nothing happens that you did not ask for.
+    licence - each step confirmed, so nothing happens that you did not ask for.
     """
     tui.header("Complete setup")
     print("  This walks through:")
-    print("    1. REAPER, SWS och ReaPack (senaste versionerna)")
-    print("    2. Rekommenderade plugins")
+    print("    1. REAPER, SWS and ReaPack (latest versions)")
+    print("    2. Recommended plugins")
     print("    3. Windows VST support (Wine + yabridge)")
     print("    4. Audio optimisation for recording")
-    print("    5. Licens")
+    print("    5. Licence")
     print()
 
     if not tui.confirm("Continue?", default=True):
@@ -722,7 +825,7 @@ def action_full_setup(distro: core.Distro) -> int:
         for line in done:
             tui.ok(line)
         for line in failed:
-            tui.warn(f"kunde inte: {line}")
+            tui.warn(f"could not: {line}")
         if done:
             tui.dim("Log out and back in (or reboot) for everything to take effect.")
 
@@ -850,7 +953,7 @@ def enable_autoupdate(distro: core.Distro) -> int:
             tui.ok("Daily update enabled (cron).")
             return 0
 
-    tui.warn("No systemd, runit or cron found — cannot enable automatic updates.")
+    tui.warn("No systemd, runit or cron found - cannot enable automatic updates.")
     return 1
 
 
@@ -965,9 +1068,7 @@ def menu(distro: core.Distro) -> int:
             ("Set up Windows VST support", "windows-vst"),
             ("Check and optimise audio", "audio"),
             ("Install licence", "license"),
-            ("Back up configuration", "backup"),
-            ("Restore from a backup", "restore"),
-            ("View backups", "list-backups"),
+            ("Backups", "backup-menu"),
             ("Refresh version info", "refresh"),
             ("Toggle auto-update", "toggle-auto"),
             ("Update reaper-suite itself", "self"),
@@ -1001,12 +1102,8 @@ def menu(distro: core.Distro) -> int:
                 _audio_screen(distro)
             elif action == "license":
                 action_license(distro)
-            elif action == "backup":
-                action_backup()
-            elif action == "restore":
-                action_restore()
-            elif action == "list-backups":
-                action_list_backups()
+            elif action == "backup-menu":
+                action_backup_menu()
             elif action == "refresh":
                 core.cache_clear()
                 tui.ok("Version cache cleared.")
@@ -1159,10 +1256,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--setup", action="store_true",
                    help="full guided setup: REAPER, plugins, Windows VST, audio, licence")
     p.add_argument("--backup", action="store_true",
-                   help="back up the REAPER configuration")
+                   help="back up settings and the current theme for this machine")
     p.add_argument("--backup-sections", metavar="LIST",
-                   help="sections for --backup (settings,themes,scripts,custom)")
+                   help="sections for --backup (settings,scripts,custom)")
     p.add_argument("--backup-note", metavar="TEXT", help="note to store with --backup")
+    p.add_argument("--no-theme", action="store_true",
+                   help="with --backup, skip the theme archive")
+    p.add_argument("--backup-theme", action="store_true",
+                   help="back up only the active theme")
     p.add_argument("--list-backups", action="store_true", help="list available backups")
     p.add_argument("--restore", metavar="ARCHIVE",
                    help="restore a backup archive (or 'latest')")
@@ -1212,7 +1313,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in done:
             tui.ok(line)
         for line in failed:
-            tui.warn(f"kunde inte: {line}")
+            tui.warn(f"could not: {line}")
         if done:
             tui.dim("Log out and back in for group and limits changes to take effect.")
         elif not failed:
@@ -1224,7 +1325,16 @@ def main(argv: list[str] | None = None) -> int:
         sections = None
         if args.backup_sections:
             sections = tuple(s.strip() for s in args.backup_sections.split(",") if s.strip())
-        return 0 if action_backup(sections=sections, note=args.backup_note or "") else 1
+        written = action_backup(sections=sections, note=args.backup_note or "",
+                                theme=not args.no_theme)
+        return 0 if written else 1
+    if args.backup_theme:
+        dest = core.create_theme_backup()
+        if dest:
+            tui.ok(f"Theme -> {dest}  ({_human_size(dest.stat().st_size)})")
+            return 0
+        tui.warn("No active theme found to back up.")
+        return 1
     if args.restore:
         return action_restore_cli(args.restore, args.restore_sections)
     if args.plugins_list:
