@@ -53,7 +53,13 @@ if command -v update-desktop-database >/dev/null; then
   update-desktop-database "${APPLICATIONS}" 2>/dev/null || true
 fi
 
-printf '\n  ✓ reaper-suite installed\n\n'
+version="?"
+if [[ -f "${SOURCE_DIR}/scripts/reaper-suite.py" ]]; then
+  version="$(grep -m1 '^VERSION = ' "${SOURCE_DIR}/scripts/reaper-suite.py" \
+    | sed -E 's/.*"([^"]+)".*/\1/')"
+fi
+
+printf '\n  ✓ reaper-suite %s installed\n\n' "${version}"
 printf '    Command:    %s/reaper-suite\n' "${BIN_DIR}"
 printf '    Modules:    %s\n' "${SHARE_DIR}"
 printf '    Menu entry: %s/reaper-suite.desktop\n\n' "${APPLICATIONS}"
