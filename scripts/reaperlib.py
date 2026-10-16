@@ -1976,17 +1976,20 @@ def have_reapertips_theme() -> bool:
 def fetch_noir_generator(dest: Path) -> Path:
     """Download the noir generator from its repository.
 
-    Fetched through the raw media type when a token is available, so a private
-    repository works with the same token handling as self-update.
+    Uses the GitHub contents API with the raw media type. That works anonymously
+    for the public repository and, with a token, for a private one — and unlike
+    the raw host it does not serve a stale branch pointer right after a push.
+    Falls back to the raw host if the API is unavailable.
     """
-    if github_token():
-        url = f"{GITHUB_API}/repos/{NOIR_REPO}/contents/{NOIR_FILE}?ref={NOIR_BRANCH}"
-        headers = github_headers()
-        headers["Accept"] = "application/vnd.github.raw"
-    else:
-        url = f"https://raw.githubusercontent.com/{NOIR_REPO}/{NOIR_BRANCH}/{NOIR_FILE}"
-        headers = github_headers()
-    blob = http_get(url, headers=headers)
+    headers = github_headers()
+    headers["Accept"] = "application/vnd.github.raw"
+    api = f"{GITHUB_API}/repos/{NOIR_REPO}/contents/{NOIR_FILE}?ref={NOIR_BRANCH}"
+    try:
+        blob = http_get(api, headers=headers)
+    except NetworkError:
+        raw = f"https://raw.githubusercontent.com/{NOIR_REPO}/{NOIR_BRANCH}/{NOIR_FILE}"
+        blob = http_get(raw, headers=github_headers())
+
     if len(blob) < 512:
         raise NetworkError("the noir generator came back too small; refusing to use it")
     dest.parent.mkdir(parents=True, exist_ok=True)
