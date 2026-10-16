@@ -579,6 +579,106 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
 # Plugins and Windows VST support
 # --------------------------------------------------------------------------
 
+def action_theme_menu(distro: core.Distro) -> int:
+    """The theme sub-menu: build Niru Noir, or switch to it."""
+    while True:
+        themes = core.list_installed_themes()
+        active = core.active_theme()
+        noir = core.installed_noir()
+
+        rows = [
+            ("Installed themes", str(len(themes)), "info"),
+            ("Active theme", active[0] if active else "none", "ok" if active else "warn"),
+            ("Niru Noir", "installed" if noir else "not built",
+             "ok" if noir else "info"),
+        ]
+        for t in themes[:8]:
+            mark = "  (active)" if active and active[1] == t else ""
+            rows.append(("", t.name + mark, "info"))
+
+        options = [
+            ("Build and install Niru Noir", "build"),
+            ("Switch to Niru Noir", "activate"),
+            ("Back", "back"),
+        ]
+        choice = tui.status_screen(
+            rows, title="Themes",
+            subtitle="Niru Noir is generated from an existing theme",
+            actions=[label for label, _ in options])
+        if choice is None:
+            return 0
+        act = options[choice][1]
+
+        if act == "back":
+            return 0
+        if act == "build":
+            action_theme(distro, name="noir")
+        elif act == "activate":
+            if noir and core.apply_theme(noir):
+                tui.ok(f"Active theme set to {noir.name}. Restart REAPER.")
+            else:
+                tui.warn("Niru Noir is not installed yet - build it first.")
+        tui.pause()
+
+
+def action_themes(distro: core.Distro) -> int:
+    """List the themes installed in REAPER, marking the active one."""
+    themes = core.list_installed_themes()
+    active = core.active_theme()
+    tui.header("REAPER themes")
+    tui.kv("Folder", str(core.COLOR_THEMES_DIR))
+    if active:
+        tui.kv("Active", active[0])
+    print()
+    if not themes:
+        tui.dim("No themes installed.")
+        return 0
+    for t in themes:
+        mark = tui.C.green("*") if active and active[1] == t else tui.C.dim("-")
+        print(f"  {mark} {t.name}")
+    return 0
+
+
+def action_theme(distro: core.Distro, *, name: str, base: Path | None = None) -> int:
+    """Build and install a theme from source.
+
+    Only 'noir' is wired up today: it fetches the Niru Noir generator from its
+    repository, builds the theme on top of the Reapertips theme (or Default 7.0
+    when Reapertips is absent), and drops it into REAPER's ColorThemes folder.
+    """
+    if name.lower() not in ("noir", "niru-noir", "niru noir"):
+        tui.warn(f"Unknown theme '{name}'. Available: noir")
+        return 2
+
+    if not core.list_installed_themes():
+        tui.warn("No base theme found to build from.")
+        tui.dim("Import a theme into REAPER first (Options - Themes), then retry.")
+        return 1
+
+    base_theme = base
+    if base_theme is None:
+        for t in core.list_installed_themes():
+            if "reapertips" in t.name.lower():
+                base_theme = t
+                break
+    tui.info(f"Building Niru Noir on {base_theme.name if base_theme else 'Default 7.0'}...")
+    try:
+        dest = core.install_noir_theme(base=base_theme)
+    except Exception as exc:  # noqa: BLE001
+        tui.warn(f"Theme build failed: {exc}")
+        return 1
+
+    tui.ok(f"Installed -> {dest}")
+    if tui.confirm("Switch REAPER to it now?", default=True):
+        if core.apply_theme(dest):
+            tui.ok("Set as active. Restart REAPER to see it.")
+        else:
+            tui.warn("Could not set it as active; pick it under Options - Themes.")
+    else:
+        tui.dim("Pick it in REAPER under Options - Themes.")
+    return 0
+
+
 def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
                    quiet: bool = False) -> int:
     """Install or update plugins from the catalog."""
@@ -1065,6 +1165,7 @@ def menu(distro: core.Distro) -> int:
             ("Complete setup", "setup"),
             ("Install / update REAPER, SWS, ReaPack", "all"),
             ("Install plugins", "plugins"),
+            ("Themes", "theme-menu"),
             ("Set up Windows VST support", "windows-vst"),
             ("Check and optimise audio", "audio"),
             ("Install licence", "license"),
@@ -1096,6 +1197,8 @@ def menu(distro: core.Distro) -> int:
                 action_install(distro, tools=list(TOOLS))
             elif action == "plugins":
                 action_plugins_menu(distro)
+            elif action == "theme-menu":
+                action_theme_menu(distro)
             elif action == "windows-vst":
                 action_windows_vst(distro)
             elif action == "audio":
@@ -1269,6 +1372,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="restore a backup archive (or 'latest')")
     p.add_argument("--restore-sections", metavar="LIST",
                    help="sections for --restore")
+    p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
+                   help="build and install a theme (currently: noir)")
+    p.add_argument("--themes", action="store_true",
+                   help="list the themes installed in REAPER")
     p.add_argument("--plugins", metavar="LIST", nargs="?", const="all",
                    help="install plugins (comma list, or omit for everything)")
     p.add_argument("--plugins-list", action="store_true",
@@ -1353,6 +1460,10 @@ def main(argv: list[str] | None = None) -> int:
         return action_plugins(distro, keys=keys)
     if args.windows_vst:
         return action_windows_vst(distro, wine_staging=args.wine_staging)
+    if args.themes:
+        return action_themes(distro)
+    if args.theme is not None:
+        return action_theme(distro, name=args.theme)
     if args.license:
         return action_license(distro)
     if args.check:

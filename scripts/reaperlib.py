@@ -1934,6 +1934,85 @@ def active_theme() -> tuple[str, Path] | None:
     return None
 
 
+# --------------------------------------------------------------------------
+# Themes (Niru Noir)
+# --------------------------------------------------------------------------
+
+NOIR_REPO = "nirucon/nirureaper-noir"
+NOIR_BRANCH = "main"
+NOIR_FILE = "nirureaper-noir.py"
+NOIR_THEME_NAME = "Niru Noir"
+COLOR_THEMES_DIR = Path.home() / ".config" / "REAPER" / "ColorThemes"
+
+
+def list_installed_themes() -> list[Path]:
+    if not COLOR_THEMES_DIR.is_dir():
+        return []
+    return sorted(COLOR_THEMES_DIR.glob("*.ReaperThemeZip"))
+
+
+def installed_noir() -> Path | None:
+    """The Niru Noir theme in this REAPER install, if present."""
+    for t in list_installed_themes():
+        if t.name.lower().startswith(NOIR_THEME_NAME.lower()):
+            return t
+    return None
+
+
+def fetch_noir_generator(dest: Path) -> Path:
+    """Download the noir generator from its repository.
+
+    Fetched through the raw media type so a private repository works with the
+    same token handling as self-update.
+    """
+    url = (f"https://raw.githubusercontent.com/{NOIR_REPO}/{NOIR_BRANCH}/{NOIR_FILE}"
+           if not github_token()
+           else f"{GITHUB_API}/repos/{NOIR_REPO}/contents/{NOIR_FILE}?ref={NOIR_BRANCH}")
+    headers = github_headers()
+    if github_token():
+        headers["Accept"] = "application/vnd.github.raw"
+    blob = http_get(url, headers=headers)
+    if len(blob) < 512:
+        raise NetworkError("the noir generator came back too small; refusing to use it")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(blob)
+    dest.chmod(0o755)
+    return dest
+
+
+def build_noir_theme(*, base: Path | None = None, workdir: Path | None = None) -> Path:
+    """Fetch the generator and build the theme. Returns the .ReaperThemeZip path."""
+    workdir = workdir or (CACHE_DIR / "noir")
+    workdir.mkdir(parents=True, exist_ok=True)
+    generator = workdir / NOIR_FILE
+    fetch_noir_generator(generator)
+
+    cmd = [sys.executable, str(generator), "--out", str(workdir / "dist")]
+    if base:
+        cmd += ["--base", str(base)]
+    res = run(cmd)
+    if res.returncode != 0:
+        raise RuntimeError(f"the noir generator failed: {(res.stderr or '').strip()}")
+    built = workdir / "dist" / f"{NOIR_THEME_NAME}.ReaperThemeZip"
+    if not built.exists():
+        raise RuntimeError("the noir generator produced no theme")
+    return built
+
+
+def install_noir_theme(*, base: Path | None = None) -> Path:
+    """Build Niru Noir and copy it into REAPER's ColorThemes folder."""
+    built = build_noir_theme(base=base)
+    COLOR_THEMES_DIR.mkdir(parents=True, exist_ok=True)
+    dest = COLOR_THEMES_DIR / built.name
+    shutil.copy2(built, dest)
+    return dest
+
+
+def apply_theme(theme_file: Path) -> bool:
+    """Point REAPER's configuration at a theme, so it is active next launch."""
+    return activate_theme(theme_file)
+
+
 def create_backup(*, root: Path | None = None, sections: tuple[str, ...] | list[str] | None = None,
                   note: str = "", host: str | None = None) -> Path:
     """Write a zip of the chosen settings sections into this machine's folder.
