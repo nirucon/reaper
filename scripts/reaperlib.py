@@ -2035,8 +2035,20 @@ def install_noir_theme(*, variant: str = "auto") -> Path:
     return dest
 
 
+def reaper_running() -> bool:
+    """Whether REAPER is running, in which case it owns reaper.ini."""
+    for name in ("reaper", "REAPER"):
+        if run(["pgrep", "-x", name]).returncode == 0:
+            return True
+    return False
+
+
 def apply_theme(theme_file: Path) -> bool:
-    """Point REAPER's configuration at a theme, so it is active next launch."""
+    """Point REAPER's configuration at a theme, so it is active next launch.
+
+    Note: REAPER writes reaper.ini when it exits, so a switch made while it runs
+    is lost. The caller should check reaper_running() first.
+    """
     return activate_theme(theme_file)
 
 

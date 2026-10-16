@@ -579,6 +579,28 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
 # Plugins and Windows VST support
 # --------------------------------------------------------------------------
 
+def switch_theme(theme: Path) -> bool:
+    """Activate a theme, warning when REAPER would overwrite the change.
+
+    REAPER rewrites reaper.ini on exit, so a switch made while it is running is
+    lost. When that is the case we say so rather than leaving the user to
+    discover it.
+    """
+    if core.reaper_running():
+        tui.warn("REAPER is running - it will overwrite this on exit.")
+        tui.dim("Quit REAPER first, or switch the theme inside REAPER:")
+        tui.dim("   Options > Themes > " + Path(theme).stem.replace(".ReaperTheme", ""))
+        if not tui.confirm("Set it anyway (for the next time REAPER starts)?",
+                           default=False):
+            return False
+    if core.apply_theme(theme):
+        tui.ok(f"Active theme set to {theme.name}.")
+        tui.dim("Start (or restart) REAPER to see it.")
+        return True
+    tui.warn("Could not write the theme setting; pick it under Options > Themes.")
+    return False
+
+
 def action_theme_menu(distro: core.Distro) -> int:
     """The theme sub-menu: build either Niru Noir variant, or switch to one."""
     while True:
@@ -623,8 +645,8 @@ def action_theme_menu(distro: core.Distro) -> int:
         elif act in ("use-noir", "use-default"):
             variant = "noir" if act == "use-noir" else "noir-default"
             theme = core.installed_noir(variant)
-            if theme and core.apply_theme(theme):
-                tui.ok(f"Active theme set to {theme.name}. Restart REAPER.")
+            if theme:
+                switch_theme(theme)
             else:
                 tui.warn("That variant is not installed yet - build it first.")
         tui.pause()
@@ -684,12 +706,9 @@ def action_theme(distro: core.Distro, *, name: str) -> int:
 
     tui.ok(f"Installed -> {dest}")
     if tui.confirm("Switch REAPER to it now?", default=True):
-        if core.apply_theme(dest):
-            tui.ok("Set as active. Restart REAPER to see it.")
-        else:
-            tui.warn("Could not set it as active; pick it under Options - Themes.")
+        switch_theme(dest)
     else:
-        tui.dim("Pick it in REAPER under Options - Themes.")
+        tui.dim("Pick it in REAPER under Options > Themes.")
     return 0
 
 
