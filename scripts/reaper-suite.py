@@ -176,8 +176,8 @@ def action_install(distro: core.Distro, *, tools: list[str], force_tarball: bool
         root = core.config_root(prefix)
         if root.exists() and core.backup_is_due():
             if not quiet:
-                tui.info("Säkerhetskopierar nuvarande konfiguration…")
-            action_backup(quiet=quiet, note="före uppdatering")
+                tui.info("Backing up the current configuration...")
+            action_backup(quiet=quiet, note="before update")
 
     # Decide, per tool, whether the package manager or a tarball is right.
     use_pkg = {}
@@ -373,9 +373,9 @@ def action_backup(*, sections: tuple[str, ...] | None = None, quiet: bool = Fals
 
 def action_restore(*, interactive: bool = True) -> int:
     backups = core.list_backups()
-    tui.header("Återställ REAPER-inställningar")
+    tui.header("Restore REAPER configuration")
     if not backups:
-        tui.warn("Inga backuper hittades.")
+        tui.warn("No backups found.")
         tui.dim(f"Letaplats: {core.backup_dir()}")
         return 1
 
@@ -402,36 +402,36 @@ def action_restore(*, interactive: bool = True) -> int:
     available = chosen.get("sections") or list(core.BACKUP_DEFAULT_SECTIONS)
     picked = tui.checklist(available, preselected=available)
     if not picked:
-        tui.info("Inga sektioner valda — avbrutet.")
+        tui.info("No sections selected - cancelled.")
         return 0
 
     print()
-    tui.warn(f"Detta skriver över nuvarande {', '.join(picked)} i {core.config_root()}.")
-    tui.dim("En säkerhetskopia av nuvarande konfiguration tas först.")
-    if not tui.confirm("Fortsätt med återställningen?"):
+    tui.warn(f"This overwrites the current {', '.join(picked)} in {core.config_root()}.")
+    tui.dim("A safety copy of the current configuration is taken first.")
+    if not tui.confirm("Continue with the restore?"):
         tui.info("Avbrutet.")
         return 0
 
     try:
         restored, safety = core.restore_backup(chosen["path"], sections=tuple(picked))
     except Exception as exc:  # noqa: BLE001
-        tui.warn(f"Återställning misslyckades: {exc}")
+        tui.warn(f"Restore failed: {exc}")
         return 1
 
-    tui.ok(f"Återställde: {', '.join(restored)}")
+    tui.ok(f"Restored: {', '.join(restored)}")
     if safety:
-        tui.dim(f"Säkerhetskopia av tidigare läge: {safety}")
-    tui.dim("Starta om REAPER för att ändringarna ska slå igenom.")
+        tui.dim(f"Safety copy of the previous state: {safety}")
+    tui.dim("Restart REAPER for the changes to take effect.")
     return 0
 
 
 def action_list_backups() -> int:
     backups = core.list_backups()
-    tui.header("REAPER-backuper")
-    tui.kv("Plats", str(core.backup_dir()))
+    tui.header("REAPER backups")
+    tui.kv("Location", str(core.backup_dir()))
     print()
     if not backups:
-        tui.dim("Inga backuper ännu. Kör --backup för att skapa en.")
+        tui.dim("No backups yet. Run --backup to create one.")
         return 0
     for b in backups:
         created = b.get("created") or "?"
@@ -449,7 +449,7 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
     if archive_arg == "latest":
         backups = core.list_backups()
         if not backups:
-            tui.warn("Inga backuper hittades.")
+            tui.warn("No backups found.")
             return 1
         archive = backups[0]["path"]
     else:
@@ -464,11 +464,11 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
     try:
         restored, safety = core.restore_backup(archive, sections=sections)
     except Exception as exc:  # noqa: BLE001
-        tui.warn(f"Återställning misslyckades: {exc}")
+        tui.warn(f"Restore failed: {exc}")
         return 1
-    tui.ok(f"Återställde från {archive.name}: {', '.join(restored)}")
+    tui.ok(f"Restored from {archive.name}: {', '.join(restored)}")
     if safety:
-        tui.dim(f"Säkerhetskopia av tidigare läge: {safety}")
+        tui.dim(f"Safety copy of the previous state: {safety}")
     return 0
 
 
@@ -504,7 +504,7 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
                     rc = 1
             elif not quiet:
                 for k in pkg_keys:
-                    tui.dim(f"{core.PLUGIN_CATALOG[k].name} redan installerad.")
+                    tui.dim(f"{core.PLUGIN_CATALOG[k].name} already installed.")
 
     # AUR, where a helper exists.
     aur_keys = [k for k in keys if methods.get(k) == "aur"]
@@ -512,7 +512,7 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
         for k in aur_keys:
             p = core.PLUGIN_CATALOG[k]
             if not quiet:
-                tui.info(f"Installerar {p.name} från AUR…")
+                tui.info(f"Installing {p.name} from the AUR...")
             if not core.install_aur_packages([p.aur], noninteractive=quiet):
                 tui.warn(f"{p.name}: AUR-installationen misslyckades.")
                 rc = 1
@@ -523,16 +523,16 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
         p = core.PLUGIN_CATALOG[k]
         rel = core.latest_plugin_release(p)
         if not rel:
-            tui.warn(f"{p.name}: kunde inte hitta någon release.")
+            tui.warn(f"{p.name}: no upstream release found.")
             rc = 1
             continue
         version, url = rel
         if core.plugin_installed(distro, k) and not quiet:
-            tui.dim(f"{p.name} redan installerad.")
+            tui.dim(f"{p.name} already installed.")
             continue
         try:
             if not quiet:
-                tui.info(f"Hämtar {p.name} {version}…")
+                tui.info(f"Fetching {p.name} {version}...")
             core.install_plugin_release(p, version, url)
             if not quiet:
                 tui.ok(f"{p.name} {version} → ~/.local/lib")
@@ -545,10 +545,10 @@ def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
     if missing and not quiet:
         for k in missing:
             p = core.PLUGIN_CATALOG[k]
-            tui.warn(f"{p.name}: inte tillgänglig på {distro.pretty} — installera manuellt.")
+            tui.warn(f"{p.name}: not available on {distro.pretty} - install it by hand.")
 
     if not quiet:
-        tui.dim("Kör 'reaper-suite --plugins-list' för status.")
+        tui.dim("Run 'reaper-suite --plugins-list' for status.")
     return rc
 
 
@@ -564,7 +564,7 @@ def action_plugins_list(distro: core.Distro) -> int:
         how = {
             "package": "paket", "aur": "AUR", "release": "release", "": "saknas",
         }.get(methods.get(k, ""), "?")
-        state = tui.C.green("installerad") if installed else tui.C.dim(how)
+        state = tui.C.green("installed") if installed else tui.C.dim(how)
         print(f"  {mark} {p.name:<18} {p.category:<11} {state}")
         print(f"      {tui.C.dim(p.summary)}")
     return 0
@@ -581,7 +581,7 @@ def action_plugins_menu(distro: core.Distro) -> int:
                                                 if not core.plugin_installed(distro, k) and methods.get(k)])
     keys = [core.PLUGIN_ORDER[i] for i, lbl in enumerate(labels) if lbl in picked]
     if not keys:
-        tui.info("Inga plugins valda.")
+        tui.info("No plugins selected.")
         return 0
     return action_plugins(distro, keys=keys)
 
@@ -597,10 +597,10 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
         if not quiet:
             tui.info("Installerar Wine…")
         if not core.install_wine(distro, staging=wine_staging, noninteractive=quiet):
-            tui.warn("Kunde inte installera Wine automatiskt — installera det manuellt.")
+            tui.warn("Could not install Wine automatically - install it by hand.")
             rc = 1
     elif not quiet:
-        tui.dim(f"Wine finns: {status['wine']}")
+        tui.dim(f"Wine present: {status['wine']}")
 
     # 2. yabridge
     if distro.uses_pacman and core.package_available(distro, "yabridge"):
@@ -613,12 +613,12 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
     if not core._yabridge_bin_dir():
         rel = core.latest_yabridge()
         if not rel:
-            tui.warn("Kunde inte hitta någon yabridge-release.")
+            tui.warn("No yabridge release found.")
             return 1
         version, url = rel
         try:
             if not quiet:
-                tui.info(f"Hämtar yabridge {version}…")
+                tui.info(f"Fetching yabridge {version}...")
             core.install_yabridge_release(version, url)
             if not quiet:
                 tui.ok(f"yabridge {version} → {core.YABRIDGE_SHARE}")
@@ -626,7 +626,7 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
             tui.warn(f"yabridge: {exc}")
             return 1
     elif not quiet:
-        tui.dim("yabridge finns redan.")
+        tui.dim("yabridge already present.")
 
     # 3. Configure and sync
     if core._yabridgectl_path():
@@ -634,10 +634,10 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
             if not quiet:
                 tui.ok("yabridgectl-synk klar — bridgade plugins syns nu i REAPER.")
         else:
-            tui.warn("yabridgectl sync misslyckades (kör det manuellt efteråt).")
+            tui.warn("yabridgectl sync failed (run it by hand afterwards).")
             rc = 1
     else:
-        tui.warn("yabridgectl saknas på PATH.")
+        tui.warn("yabridgectl is not on PATH.")
         rc = 1
 
     if not quiet:
@@ -648,12 +648,12 @@ def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
 def _windows_vst_guide(distro: core.Distro) -> None:
     prefix = core._wine_prefix()
     print()
-    tui.header("Så använder du Windows-plugins")
-    print(f"  1. Sätt upp ett Wine-prefix (en gång):")
+    tui.header("Using Windows plugins")
+    print(f"  1. Set up a Wine prefix (once):")
     print(f"       {tui.C.dim('WINEPREFIX=' + str(prefix) + ' winecfg')}")
-    print(f"  2. Installera en Windows-plugin genom att köra dess .exe:")
-    print(f"       {tui.C.dim('wine /sökväg/till/plugin-installer.exe')}")
-    print(f"  3. Låt yabridgectl hitta den och bygga bryggorna:")
+    print(f"  2. Install a Windows plugin by running its .exe:")
+    print(f"       {tui.C.dim('wine /path/to/plugin-installer.exe')}")
+    print(f"  3. Let yabridgectl find it and build the bridges:")
     print(f"       {tui.C.dim('yabridgectl sync')}")
     print(f"  4. Starta REAPER — pluginen dyker upp under VST3/VST.")
     print()
@@ -663,17 +663,17 @@ def _windows_vst_guide(distro: core.Distro) -> None:
         for d in dirs:
             print(f"      {tui.C.dim(str(d))}")
     else:
-        tui.dim("Inga Windows-pluginmappar hittades ännu — skapas när du installerar en plugin.")
+        tui.dim("No Windows plugin folders yet - they appear once you install a plugin.")
 
 
 def action_windows_vst_status(distro: core.Distro) -> int:
     status = core.windows_vst_status()
-    tui.header("Windows-VST-stöd (yabridge)")
+    tui.header("Windows VST support (yabridge)")
     tui.kv("Wine", status["wine"] or tui.C.yellow("saknas"))
     tui.kv("yabridge", status["yabridge"] or tui.C.yellow("saknas"))
     tui.kv("yabridgectl", status["yabridgectl"] or tui.C.yellow("saknas"))
     ver = core.installed_yabridge_version(distro)
-    tui.kv("Version", ver or tui.C.dim("okänd"))
+    tui.kv("Version", ver or tui.C.dim("unknown"))
     print()
     dirs = core.windows_plugin_dirs()
     if dirs:
@@ -681,7 +681,7 @@ def action_windows_vst_status(distro: core.Distro) -> int:
         for d in dirs:
             print(f"      {d}")
     else:
-        tui.dim("Inga Windows-pluginmappar hittades.")
+        tui.dim("No Windows plugin folders found.")
     return 0
 
 
@@ -692,46 +692,46 @@ def action_full_setup(distro: core.Distro) -> int:
     Windows-plugin bridge, applies the audio optimisations, and installs the
     licence — each step confirmed, so nothing happens that you did not ask for.
     """
-    tui.header("Komplett uppsättning")
-    print("  Detta går igenom:")
+    tui.header("Complete setup")
+    print("  This walks through:")
     print("    1. REAPER, SWS och ReaPack (senaste versionerna)")
     print("    2. Rekommenderade plugins")
-    print("    3. Windows-VST-stöd (Wine + yabridge)")
-    print("    4. Ljudoptimering för inspelning")
+    print("    3. Windows VST support (Wine + yabridge)")
+    print("    4. Audio optimisation for recording")
     print("    5. Licens")
     print()
 
-    if not tui.confirm("Fortsätt?", default=True):
+    if not tui.confirm("Continue?", default=True):
         return 0
 
     print()
-    tui.info("Steg 1: REAPER, SWS och ReaPack")
+    tui.info("Step 1: REAPER, SWS and ReaPack")
     action_install(distro, tools=list(TOOLS))
 
     print()
-    if tui.confirm("Steg 2: installera rekommenderade plugins?", default=True):
+    if tui.confirm("Step 2: install the recommended plugins?", default=True):
         action_plugins(distro, keys=list(core.PLUGIN_ORDER))
 
     print()
-    if tui.confirm("Steg 3: aktivera Windows-VST-stöd (Wine + yabridge)?", default=True):
+    if tui.confirm("Step 3: enable Windows VST support (Wine + yabridge)?", default=True):
         action_windows_vst(distro)
 
     print()
-    if tui.confirm("Steg 4: optimera ljudmiljön för inspelning?", default=True):
+    if tui.confirm("Step 4: optimise the audio environment for recording?", default=True):
         done, failed = core.optimize_audio(distro)
         for line in done:
             tui.ok(line)
         for line in failed:
             tui.warn(f"kunde inte: {line}")
         if done:
-            tui.dim("Logga ut och in (eller starta om) för att allt ska slå igenom.")
+            tui.dim("Log out and back in (or reboot) for everything to take effect.")
 
     print()
-    tui.info("Steg 5: licens")
+    tui.info("Step 5: licence")
     ensure_license()
 
     print()
-    tui.ok("Klart. Starta REAPER och börja spela in.")
+    tui.ok("Done. Start REAPER and record something.")
     return 0
 
 
@@ -888,126 +888,211 @@ def autoupdate_enabled() -> str | None:
 # Menu
 # --------------------------------------------------------------------------
 
+def _status_rows(distro: core.Distro, info: dict, auto: str | None) -> list[tuple[str, str, str]]:
+    """Build the status table shown on the main screen."""
+    rows: list[tuple[str, str, str]] = []
+
+    for tool in TOOLS:
+        row = info[tool]
+        name = row["latest"].name if row["latest"] else tool.capitalize()
+        if not row["installed"]:
+            rows.append((name, "not installed", "warn"))
+            continue
+        inst = row["installed"] if row["installed"] != "installed" else "installed"
+        latest = _rel(row["latest"])
+        if needs_update(row["installed"], row["latest"], row.get("mtime", 0.0)):
+            rows.append((name, f"{inst} -> {latest}  update available", "warn"))
+        else:
+            rows.append((name, f"{inst}  up to date", "ok"))
+
+    # Plugins: a count reads better than a list on the summary.
+    methods = core.plugin_available(distro)
+    installed_plugins = core.installed_plugins(distro)
+    available = [k for k in core.PLUGIN_ORDER if methods.get(k)]
+    if installed_plugins:
+        rows.append(("Plugins", f"{len(installed_plugins)} installed of {len(available)} available", "ok"))
+    elif available:
+        rows.append(("Plugins", f"none installed, {len(available)} available", "info"))
+    else:
+        rows.append(("Plugins", "none available on this system", "info"))
+
+    # Windows plugin bridge.
+    wv = core.windows_vst_status()
+    if wv["wine"] and wv["yabridge"]:
+        rows.append(("Windows VST", "Wine + yabridge ready", "ok"))
+    elif wv["wine"] or wv["yabridge"]:
+        rows.append(("Windows VST", "partly set up", "warn"))
+    else:
+        rows.append(("Windows VST", "not set up", "info"))
+
+    # Audio environment: count the problems rather than list them here.
+    findings = core.audio_diagnostics()
+    problems = [f for f in findings if not f.ok]
+    rt = next((f for f in findings if f.key == "rt-usable"), None)
+    if not problems:
+        rows.append(("Audio environment", "ready to record", "ok"))
+    else:
+        detail = "realtime OK" if (rt and rt.ok) else "realtime NOT available"
+        rows.append(("Audio environment", f"{len(problems)} item(s) to fix, {detail}", "warn"))
+
+    # Licence.
+    rows.append(("Licence",
+                 "installed" if core.license_installed() else "not installed",
+                 "ok" if core.license_installed() else "warn"))
+
+    # Backups.
+    backups = core.list_backups()
+    if backups:
+        rows.append(("Backup", f"{len(backups)} available, newest {backups[0].get('created', '?')[:10]}", "ok"))
+    else:
+        rows.append(("Backup", "none yet", "info"))
+
+    rows.append(("Auto-update", auto or "off", "ok" if auto else "info"))
+    return rows
+
+
 def menu(distro: core.Distro) -> int:
+    """The main screen: a status overview over a menu of actions."""
     while True:
-        tui.header(f"reaper-suite {VERSION}  —  {distro.pretty}")
         info = gather(distro)
         auto = autoupdate_enabled()
+        rows = _status_rows(distro, info, auto)
 
-        rows = []
-        for tool in TOOLS:
-            row = info[tool]
-            name = row["latest"].name if row["latest"] else tool.capitalize()
-            inst = row["installed"] or "—"
-            if inst == "installed":
-                inst = "—"
-            latest = _rel(row["latest"])
-            upd = needs_update(row["installed"], row["latest"], row.get("mtime", 0.0))
-            status = tui.C.green("✓") if not upd and row["installed"] else \
-                (tui.C.yellow("↑") if upd else tui.C.dim("·"))
-            rows.append(f"  {status} {name:<10} {inst:<12} → {latest}")
-
-        for line in rows:
-            print(line)
-        lic = tui.C.green("installed") if core.license_installed() else tui.C.yellow("missing")
-        print(f"    Licence      {lic}")
-        print(f"    Auto-update  {auto or tui.C.dim('off')}")
-        print()
-
-        options = [
-            ("Komplett uppsättning (REAPER + plugins + ljudmiljö)", "setup"),
-            ("Install / update everything", "all"),
-            ("Choose what to install", "choose"),
-            ("Plugins (synthar och effekter)", "plugins"),
-            ("Visa plugin-status", "plugins-list"),
-            ("Windows-VST-stöd (Wine + yabridge)", "windows-vst"),
-            ("Backup inställningar och teman", "backup"),
-            ("Återställ från backup", "restore"),
-            ("Visa backuper", "list-backups"),
-            ("Install the licence", "license"),
-            ("Ljudmiljö och optimering", "audio"),
+        actions = [
+            ("Complete setup", "setup"),
+            ("Install / update REAPER, SWS, ReaPack", "all"),
+            ("Install plugins", "plugins"),
+            ("Set up Windows VST support", "windows-vst"),
+            ("Check and optimise audio", "audio"),
+            ("Install licence", "license"),
+            ("Back up configuration", "backup"),
+            ("Restore from a backup", "restore"),
+            ("View backups", "list-backups"),
             ("Refresh version info", "refresh"),
-            ("Toggle automatic updates", "toggle-auto"),
-            ("Self-update reaper-suite", "self"),
+            ("Toggle auto-update", "toggle-auto"),
+            ("Update reaper-suite itself", "self"),
             ("Quit", "quit"),
         ]
-        choice = tui.menu([label for label, _ in options])
+
+        choice = tui.status_screen(
+            rows,
+            title=f"reaper-suite {VERSION}",
+            subtitle=f"{distro.pretty}  -  {core.cpu_arch()}",
+            actions=[label for label, _ in actions],
+        )
         if choice is None:
             return 0
-        action = options[choice][1]
+        action = actions[choice][1]
 
-        if action == "quit":
-            return 0
-        if action == "setup":
-            action_full_setup(distro)
-            tui.pause()
-        elif action == "all":
-            action_install(distro, tools=list(TOOLS))
-            tui.pause()
-        elif action == "choose":
-            picked = tui.checklist(TOOLS, preselected=[t for t in TOOLS
-                                                       if needs_update(info[t]["installed"], info[t]["latest"], info[t].get("mtime", 0.0))
-                                                       or not info[t]["installed"]])
-            if picked:
-                action_install(distro, tools=picked)
-            tui.pause()
-        elif action == "license":
-            action_license(distro)
-            tui.pause()
-        elif action == "backup":
-            action_backup()
-            tui.pause()
-        elif action == "plugins":
-            action_plugins_menu(distro)
-            tui.pause()
-        elif action == "plugins-list":
-            action_plugins_list(distro)
-            tui.pause()
-        elif action == "windows-vst":
-            action_windows_vst(distro)
-            tui.pause()
-        elif action == "restore":
-            action_restore()
-            tui.pause()
-        elif action == "list-backups":
-            action_list_backups()
-            tui.pause()
-        elif action == "audio":
-            show_audio_checks()
-            tui.pause()
-        elif action == "refresh":
-            core.cache_clear()
-            tui.ok("Version cache cleared.")
-            tui.pause()
-        elif action == "toggle-auto":
-            if auto:
-                disable_autoupdate()
-            else:
-                enable_autoupdate(distro)
-            tui.pause()
-        elif action == "self":
-            action_self_update()
-            tui.pause()
+        # Wrap each action so the status screen comes back refreshed, and so a
+        # failure never drops out of the interface.
+        try:
+            if action in ("quit",):
+                return 0
+            if action == "setup":
+                action_full_setup(distro)
+            elif action == "all":
+                action_install(distro, tools=list(TOOLS))
+            elif action == "plugins":
+                action_plugins_menu(distro)
+            elif action == "windows-vst":
+                action_windows_vst(distro)
+            elif action == "audio":
+                _audio_screen(distro)
+            elif action == "license":
+                action_license(distro)
+            elif action == "backup":
+                action_backup()
+            elif action == "restore":
+                action_restore()
+            elif action == "list-backups":
+                action_list_backups()
+            elif action == "refresh":
+                core.cache_clear()
+                tui.ok("Version cache cleared.")
+            elif action == "toggle-auto":
+                if auto:
+                    disable_autoupdate()
+                else:
+                    enable_autoupdate(distro)
+            elif action == "self":
+                action_self_update()
+        except KeyboardInterrupt:
+            print()
+        tui.pause()
 
 
-def show_audio_checks(*, allow_fix: bool = True) -> None:
-    """Full audio diagnostics. When allow_fix is true, offers the safe fixes."""
+def _audio_screen(distro: core.Distro) -> None:
+    """The audio screen: a status list, then the fixable items."""
     findings = core.audio_diagnostics()
     laptop = core.is_laptop()
     model, cores = core.cpu_model()
 
-    tui.header("Ljudmiljö för REAPER")
-    tui.kv("Dator", f"{model} ({cores} trådar)")
-    tui.kv("Typ", "laptop" if laptop else "stationär")
-    tui.kv("CPU-governor", core.cpu_governor() or "okänd")
+    rows = [(f.label, f.detail, "ok" if f.ok else "warn") for f in findings]
+    tui.status_screen(
+        rows,
+        title=f"Audio environment - {'laptop' if laptop else 'desktop'}",
+        subtitle=f"{model} ({cores} threads)  -  governor {core.cpu_governor() or 'unknown'}",
+        actions=["Back"],
+    )
+
+    problems = [f for f in findings if not f.ok]
+    if not problems:
+        tui.ok("Everything looks good - ready to record.")
+        return
+
+    # Show the manual hints, then the items we can fix.
+    for f in problems:
+        if f.hint and not f.fixable:
+            print(f"  {tui.C.yellow('!')} {f.label}: {f.detail}")
+            for line in f.hint.splitlines():
+                print(f"      {tui.C.dim(line)}")
+
+    fixable = [f for f in problems if f.fixable]
+    print()
+    if not fixable:
+        tui.warn(f"{len(problems)} item(s) to fix by hand (see above).")
+        return
+
+    tui.info(f"{len(fixable)} item(s) reaper-suite can fix automatically:")
+    for f in fixable:
+        print(f"      - {f.label}: {f.action}")
+    print()
+    if not tui.confirm("Fix these now?", default=True):
+        tui.info("Nothing changed. Run 'reaper-suite --audio-optimize' when you want to.")
+        return
+
+    done, failed = core.optimize_audio(distro)
+    print()
+    for line in done:
+        tui.ok(line)
+    for line in failed:
+        tui.warn(f"could not: {line}")
+    if done:
+        tui.dim("Log out and back in (or reboot) for group and limits changes to take effect.")
+        if any("governor" in d.lower() for d in done):
+            tui.dim("New service installed: reboot once if the governor change does not show up.")
+    elif not failed:
+        tui.info("Nothing to change.")
+
+
+def show_audio_checks(*, allow_fix: bool = True) -> None:
+    """Plain audio diagnostics for the --audio flag and non-interactive runs."""
+    findings = core.audio_diagnostics()
+    laptop = core.is_laptop()
+    model, cores = core.cpu_model()
+
+    tui.header("Audio environment for REAPER")
+    tui.kv("Machine", f"{model} ({cores} threads)")
+    tui.kv("Type", "laptop" if laptop else "desktop")
+    tui.kv("CPU governor", core.cpu_governor() or "unknown")
     print()
 
     problems = [f for f in findings if not f.ok]
     for f in findings:
-        mark = tui.C.green("✓") if f.ok else tui.C.yellow("!")
+        mark = tui.C.green("+") if f.ok else tui.C.yellow("!")
         print(f"  {mark} {f.label:<30} {f.detail}")
 
-    # Show the hints for anything broken.
     for f in problems:
         if f.hint:
             for line in f.hint.splitlines():
@@ -1016,27 +1101,24 @@ def show_audio_checks(*, allow_fix: bool = True) -> None:
     fixable = [f for f in problems if f.fixable]
     print()
     if not problems:
-        tui.ok("Allt ser bra ut — redo för inspelning.")
+        tui.ok("Everything looks good - ready to record.")
+        return
+    if not fixable or not allow_fix:
+        if fixable:
+            tui.info(f"{len(fixable)} item(s) can be fixed automatically:")
+            for f in fixable:
+                print(f"      - {f.label}: {f.action}")
+            tui.dim("Run 'reaper-suite --audio-optimize' to fix them.")
+        else:
+            tui.warn(f"{len(problems)} item(s) to fix by hand (see above).")
         return
 
-    if not fixable:
-        tui.warn(f"{len(problems)} sak(er) att åtgärda manuellt (se ovan).")
-        return
-
-    if not allow_fix:
-        tui.info(f"{len(fixable)} sak(er) kan åtgärdas automatiskt:")
-        for f in fixable:
-            print(f"      • {f.label}: {f.action}")
-        tui.dim("Kör 'reaper-suite --audio-optimize' för att åtgärda dem.")
-        return
-
-    tui.info(f"{len(fixable)} sak(er) kan reaper-suite åtgärda automatiskt:")
+    tui.info(f"{len(fixable)} item(s) reaper-suite can fix automatically:")
     for f in fixable:
-        print(f"      • {f.label}: {f.action}")
+        print(f"      - {f.label}: {f.action}")
     print()
-
-    if not tui.confirm("Vill du åtgärda dessa nu?", default=True):
-        tui.info("Inget ändrat. Kör 'reaper-suite --audio-optimize' när du vill.")
+    if not tui.confirm("Fix these now?", default=True):
+        tui.info("Nothing changed. Run 'reaper-suite --audio-optimize' when you want to.")
         return
 
     distro = core.detect_distro()
@@ -1045,13 +1127,11 @@ def show_audio_checks(*, allow_fix: bool = True) -> None:
     for line in done:
         tui.ok(line)
     for line in failed:
-        tui.warn(f"kunde inte: {line}")
+        tui.warn(f"could not: {line}")
     if done:
-        tui.dim("Logga ut och in (eller starta om) för att grupp- och limits-ändringar ska slå igenom.")
-        if any("CPU-governor" in d for d in done):
-            tui.dim("Ny runit/systemd-tjänst: starta om en gång om governor-bytet inte syns direkt.")
+        tui.dim("Log out and back in (or reboot) for group and limits changes to take effect.")
     elif not failed:
-        tui.info("Inget att ändra.")
+        tui.info("Nothing to change.")
 
 
 # --------------------------------------------------------------------------
@@ -1134,9 +1214,9 @@ def main(argv: list[str] | None = None) -> int:
         for line in failed:
             tui.warn(f"kunde inte: {line}")
         if done:
-            tui.dim("Logga ut och in för att grupp- och limits-ändringar ska slå igenom.")
+            tui.dim("Log out and back in for group and limits changes to take effect.")
         elif not failed:
-            tui.info("Inget att åtgärda.")
+            tui.info("Nothing to fix.")
         return 0
     if args.list_backups:
         return action_list_backups()
@@ -1158,7 +1238,7 @@ def main(argv: list[str] | None = None) -> int:
             keys = [k.strip().lower() for k in args.plugins.split(",") if k.strip()]
             bad = [k for k in keys if k not in core.PLUGIN_CATALOG]
             if bad:
-                tui.warn(f"Okänd(a) plugin(s): {', '.join(bad)}")
+                tui.warn(f"Unknown plugin(s): {', '.join(bad)}")
                 return 2
         return action_plugins(distro, keys=keys)
     if args.windows_vst:

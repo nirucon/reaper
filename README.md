@@ -39,6 +39,12 @@ Then run:
 reaper-suite
 ```
 
+That opens a full-screen status screen: what is installed and up to date, the
+state of your plugins, Windows-VST bridge, audio environment, licence and
+backups, with the actions listed underneath. Arrow keys move, Enter selects, `q`
+quits. On a terminal that is not interactive (a timer, or piped output) the same
+choices appear as a plain numbered list, so scripts keep working.
+
 If `~/.local/bin` is not on your `PATH`, add it:
 
 ```sh
@@ -49,7 +55,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 | Command | What it does |
 | --- | --- |
-| `reaper-suite` | The menu: install, update, licence, audio checks, settings |
+| `reaper-suite` | The status screen: overview and actions |
 | `reaper-suite --check` | Print installed and latest versions, change nothing |
 | `reaper-suite --check --json` | The same, machine-readable |
 | `reaper-suite --update` | Install or update everything |

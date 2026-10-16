@@ -72,7 +72,7 @@ BACKUP_KEEP = 10  # keep the newest N backups, prune the rest
 # The split is by how costly each part is to recreate versus how personal it is.
 BACKUP_SECTIONS: dict[str, dict] = {
     "settings": {
-        "label": "Inställningar",
+        "label": "Settings",
         "files": [
             "reaper.ini", "reaper-kb.ini", "reaper-fxtags.ini", "reaper-jsfx.ini",
             "reaper-mouse.ini", "reaper-midihw-linux.ini", "reaper-vstplugins64.ini",
@@ -86,17 +86,17 @@ BACKUP_SECTIONS: dict[str, dict] = {
         ],
     },
     "themes": {
-        "label": "Teman",
+        "label": "Themes",
         "files": [],
         "dirs": ["ColorThemes"],
     },
     "scripts": {
-        "label": "Scripts (ReaScript mm.)",
+        "label": "Scripts (ReaScript etc.)",
         "files": [],
         "dirs": ["Scripts"],
     },
     "custom": {
-        "label": "Egna resurser (ikoner, JSFX-presets)",
+        "label": "Personal assets (icons, JSFX presets)",
         "files": [],
         "dirs": ["Data/track_icons", "Data/ix_keymaps", "Data/ix_sequences",
                  "Data/ix_scales", "Data/amp_models", "Data/joystick_midi",
@@ -1519,10 +1519,10 @@ def audio_diagnostics() -> list[AudioFinding]:
     # 1. Group membership.
     rt_group = next((g for g in ("realtime", "audio", "jack") if g in groups), None)
     findings.append(AudioFinding(
-        "group", "Realtime-grupp", rt_group is not None,
-        f"med i '{rt_group}'" if rt_group else "inte med i audio/realtime/jack",
-        fixable=True, action="lägg dig i 'audio'-gruppen",
-        hint="sudo usermod -aG audio $USER   (logga ut och in efteråt)",
+        "group", "Realtime group", rt_group is not None,
+        f"member of '{rt_group}'" if rt_group else "not in audio/realtime/jack",
+        fixable=True, action="add you to the 'audio' group",
+        hint="sudo usermod -aG audio $USER   (log out and back in afterwards)",
     ))
 
     # 2. rtprio + memlock limits.
@@ -1530,11 +1530,11 @@ def audio_diagnostics() -> list[AudioFinding]:
     has_rt = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio\s+\d+", text))
     has_mem = bool(re.search(r"@?(audio|realtime)\s+-\s+memlock\s+", text))
     findings.append(AudioFinding(
-        "rtprio", "rtprio/memlock-limits", has_rt and has_mem,
-        "konfigurerat" if has_rt and has_mem else
-        (f"rtprio={'ja' if has_rt else 'nej'}, memlock={'ja' if has_mem else 'nej'}"),
-        fixable=True, action="skriv rtprio/memlock-regler",
-        hint="lägg i /etc/security/limits.d/99-reaper-suite.conf:\n"
+        "rtprio", "rtprio/memlock limits", has_rt and has_mem,
+        "configured" if has_rt and has_mem else
+        (f"rtprio={'yes' if has_rt else 'no'}, memlock={'yes' if has_mem else 'no'}"),
+        fixable=True, action="write rtprio/memlock rules",
+        hint="add to /etc/security/limits.d/99-reaper-suite.conf:\n"
              "  @audio - rtprio 95\n  @audio - memlock unlimited\n  @audio - nice -19",
     ))
 
@@ -1542,10 +1542,10 @@ def audio_diagnostics() -> list[AudioFinding]:
     rtprios = re.findall(r"@?(?:audio|realtime)\s+-\s+rtprio\s+(\d+)", text)
     duplicated = len(rtprios) > 3
     findings.append(AudioFinding(
-        "limits-clean", "Limits utan dubbletter", not duplicated,
-        "ren" if not duplicated else f"{len(rtprios)} rtprio-rader (dubbletter/överlapp)",
+        "limits-clean", "Limits without duplicates", not duplicated,
+        "clean" if not duplicated else f"{len(rtprios)} rtprio lines (duplicates/overlap)",
         fixable=False,
-        hint="städa /etc/security/limits.d/ manuellt — flera filer sätter samma sak",
+        hint="tidy /etc/security/limits.d/ by hand — several files set the same thing",
     ))
 
     # 4. CPU governor.
@@ -1553,43 +1553,43 @@ def audio_diagnostics() -> list[AudioFinding]:
     govs = cpu_governors_available()
     want_perf = "performance" in govs
     findings.append(AudioFinding(
-        "governor", "CPU-governor", gov == "performance" or not want_perf,
-        gov or "okänd",
+        "governor", "CPU governor", gov == "performance" or not want_perf,
+        gov or "unknown",
         fixable=want_perf,
-        action="sätt performance (permanent på stationär, bara med REAPER på laptop)",
+        action="set performance (permanent on a desktop, only with REAPER on a laptop)",
         hint="echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor",
     ))
 
     # 5. threadirqs.
     findings.append(AudioFinding(
         "threadirqs", "threadirqs (kernel)", kernel_has_threadirqs(),
-        "aktivt" if kernel_has_threadirqs() else "inte aktivt",
+        "active" if kernel_has_threadirqs() else "not active",
         fixable=False,
-        hint="lägg 'threadirqs' i kernel-cmdline (GRUB/runit) för jämnare IRQ-svar",
+        hint="add 'threadirqs' to the kernel cmdline (GRUB/runit) for steadier IRQ handling",
     ))
 
     # 6. PipeWire present and its quantum.
     pw = have("pipewire")
     findings.append(AudioFinding(
-        "pipewire", "PipeWire", bool(pw), pw or "saknas",
-        fixable=False, hint="installera pipewire för modernt ljud på Linux",
+        "pipewire", "PipeWire", bool(pw), pw or "missing",
+        fixable=False, hint="install pipewire for modern audio on Linux",
     ))
     existing_pw = existing_daw_pipewire_conf()
     findings.append(AudioFinding(
-        "pw-conf", "PipeWire låg-latency-profil", bool(existing_pw),
-        f"finns: {existing_pw.name}" if existing_pw else "saknas",
+        "pw-conf", "PipeWire low-latency profile", bool(existing_pw),
+        f"present: {existing_pw.name}" if existing_pw else "missing",
         fixable=not existing_pw,
-        action=f"skriv {PIPEWIRE_USER_CONF}/99-reaper-daw.conf" if not existing_pw else "",
-        hint="quantum 256, 48 kHz, tillåtna rates 44.1–96 kHz",
+        action=f"write {PIPEWIRE_USER_CONF}/99-reaper-daw.conf" if not existing_pw else "",
+        hint="quantum 256, 48 kHz, allowed rates 44.1-96 kHz",
     ))
 
     # 7. Realtime scheduling usable right now?
     rt_ok = rt_group is not None and has_rt and has_mem
     findings.append(AudioFinding(
-        "rt-usable", "Realtid tillgängligt nu", rt_ok,
-        "ja" if rt_ok else "nej — REAPER får ingen RT-schemaläggning",
+        "rt-usable", "Realtime available now", rt_ok,
+        "yes" if rt_ok else "no - REAPER gets no RT scheduling",
         fixable=False,
-        hint="kräver grupp + limits, sedan ut- och inloggning",
+        hint="needs group + limits, then a log out and back in",
     ))
 
     # 8. Virtual memory swappiness.
@@ -1600,17 +1600,16 @@ def audio_diagnostics() -> list[AudioFinding]:
         pass
     findings.append(AudioFinding(
         "swappiness", "vm.swappiness", sw.isdigit() and int(sw) <= 20,
-        sw or "okänd",
-        fixable=True, action="sätt vm.swappiness=10",
+        sw or "unknown",
+        fixable=True, action="set vm.swappiness=10",
         hint="sudo sysctl -w vm.swappiness=10",
     ))
 
-    # 9. A dedicated audio interface in use (nice-to-have signal).
-    card = have("aplay")
+    # 9. Latency tooling.
     findings.append(AudioFinding(
-        "tools", "Latensverktyg", bool(have("chrt") and have("taskset")),
-        ", ".join(t for t in ("chrt", "taskset", "rtirq") if have(t)) or "saknas",
-        fixable=False, hint="installera util-linux (chrt/taskset) för felsökning",
+        "tools", "Latency tools", bool(have("chrt") and have("taskset")),
+        ", ".join(t for t in ("chrt", "taskset", "rtirq") if have(t)) or "missing",
+        fixable=False, hint="install util-linux (chrt/taskset) for troubleshooting",
     ))
 
     return findings
@@ -1652,11 +1651,11 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
     if missing and can_root:
         for g in missing:
             if run(prefix + ["usermod", "-aG", g, os.environ.get("USER", "")]).returncode == 0:
-                done.append(f"la till dig i gruppen '{g}'")
+                done.append(f"added you to the '{g}' group")
             else:
-                failed.append(f"gruppen '{g}' (kräver root)")
+                failed.append(f"group '{g}' (needs root)")
     elif missing:
-        failed.append("gruppmedlemskap (kräver root)")
+        failed.append("group membership (needs root)")
 
     # 2. rtprio / memlock / nice limits.
     if not is_rtprio_configured():
@@ -1678,26 +1677,26 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
                 tmp.write_text(content)
                 backup = _backup_file(LIMITS_FILE)
                 if run(prefix + ["install", "-m", "0644", str(tmp), str(LIMITS_FILE)]).returncode == 0:
-                    done.append(f"skrev {LIMITS_FILE}")
+                    done.append(f"wrote {LIMITS_FILE}")
                     if backup:
-                        done.append(f"säkerhetskopia: {backup.name}")
+                        done.append(f"backup: {backup.name}")
                 else:
-                    failed.append("rtprio/memlock-limits (kräver root)")
+                    failed.append("rtprio/memlock limits (needs root)")
             finally:
                 tmp.unlink(missing_ok=True)
         else:
-            failed.append("rtprio/memlock-limits (kräver root)")
+            failed.append("rtprio/memlock limits (needs root)")
 
     # 3. PipeWire low-latency profile — skip when one already exists.
     if have("pipewire") and not existing_daw_pipewire_conf():
         try:
             PIPEWIRE_USER_CONF.mkdir(parents=True, exist_ok=True)
             (PIPEWIRE_USER_CONF / "99-reaper-daw.conf").write_text(PIPEWIRE_DAW_CONF)
-            done.append(f"skrev {PIPEWIRE_USER_CONF}/99-reaper-daw.conf")
+            done.append(f"wrote {PIPEWIRE_USER_CONF}/99-reaper-daw.conf")
         except OSError as exc:
-            done.append(f"kunde inte skriva PipeWire-profil: {exc}")
+            done.append(f"could not write the PipeWire profile: {exc}")
     elif existing_daw_pipewire_conf():
-        done.append(f"PipeWire DAW-profil finns redan ({existing_daw_pipewire_conf().name}) — hoppar över")
+        done.append(f"PipeWire DAW profile already present ({existing_daw_pipewire_conf().name}) - skipped")
 
     # 4. vm.swappiness.
     try:
@@ -1711,9 +1710,9 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
             tmp.write_text("vm.swappiness = 10\n")
             if run(prefix + ["install", "-m", "0644", str(tmp), str(conf)]).returncode == 0:
                 run(prefix + ["sysctl", "-w", "vm.swappiness=10"])
-                done.append("satte vm.swappiness=10")
+                done.append("set vm.swappiness=10")
             else:
-                failed.append("vm.swappiness (kräver root)")
+                failed.append("vm.swappiness (needs root)")
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -1722,14 +1721,14 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
     if "performance" in govs:
         if is_laptop():
             if _install_reaper_governor_units(distro, prefix):
-                done.append("CPU-governor: performance medan REAPER körs (laptop-läge)")
+                done.append("CPU governor: performance while REAPER runs (laptop mode)")
             else:
-                failed.append("CPU-governor-tjänst (kräver root / stöds ej här)")
+                failed.append("CPU governor service (needs root, or unsupported here)")
         else:
             if _install_permanent_governor(distro, prefix):
-                done.append("CPU-governor: performance permanent (stationär)")
+                done.append("CPU governor: performance, permanently (desktop)")
             else:
-                failed.append("CPU-governor-tjänst (kräver root)")
+                failed.append("CPU governor service (needs root)")
 
     return done, failed
 
