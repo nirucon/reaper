@@ -204,16 +204,18 @@ It checks and, where it can, fixes:
 | Realtime group | adds you to `audio` (and `realtime` where it exists) |
 | rtprio / memlock / nice | writes `99-reaper-suite.conf` under `limits.d` |
 | Duplicate limits | reports overlapping rules so you can tidy them |
-| CPU governor | `performance` permanently on a desktop; only while REAPER runs on a laptop |
+| CPU governor | `performance` permanently on a desktop; only while REAPER runs on a laptop. Skipped when another governor service already exists |
 | PipeWire | writes a low-latency profile (quantum 256, 44.1–96 kHz) if none exists |
 | vm.swappiness | sets 10 so the system is less eager to swap |
-| threadirqs | reports whether the kernel runs IRQs as threads (manual) |
+| threadirqs | adds `threadirqs` to the kernel cmdline (GRUB / systemd-boot) |
+| preempt=full | adds `preempt=full` to the kernel cmdline (GRUB / systemd-boot) |
 | Realtime usable now | the summary: can REAPER get RT scheduling right now? |
 
 The laptop-versus-desktop choice is automatic, from the battery and chassis
 type, so a laptop keeps its battery life and only speeds up while REAPER is
 open. Group and limits changes need a log out and back in to take effect; a new
-runit service on Void may need one reboot before runsvdir picks it up.
+runit service on Void may need one reboot before runsvdir picks it up; kernel
+cmdline changes need a reboot.
 
 ## Backup and restore
 

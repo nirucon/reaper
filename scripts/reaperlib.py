@@ -150,6 +150,24 @@ def have(program: str) -> str | None:
     return shutil.which(program)
 
 
+def find_program(*names: str) -> str | None:
+    """Locate a program on PATH or in the usual sbin/bin directories.
+
+    Needed because a non-login environment (a timer, a desktop launcher) often
+    has no /usr/sbin on PATH, where update-grub and grub-mkconfig live.
+    """
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    for name in names:
+        for base in ("/usr/sbin", "/sbin", "/usr/local/sbin", "/usr/bin", "/bin"):
+            candidate = Path(base) / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return None
+
+
 def run(cmd: list[str], *, check: bool = False, capture: bool = True,
         env: dict | None = None, input_: str | None = None,
         timeout: int | None = None) -> subprocess.CompletedProcess:
@@ -1376,6 +1394,17 @@ WIREPLUMBER_USER_CONF = Path.home() / ".config" / "wireplumber" / "wireplumber.c
 GOVERNOR_SERVICE_SYSTEMD = Path("/etc/systemd/system/cpu-performance.service")
 REAPER_GOVERNOR_UNIT = Path("/etc/systemd/system/reaper-performance.service")
 
+# Persistent kernel-command-line targets, per bootloader.
+GRUB_DEFAULT_FILE = Path("/etc/default/grub")
+GRUB_CFG = Path("/boot/grub/grub.cfg")
+SYSTEMD_BOOT_ENTRIES = Path("/boot/loader/entries")
+
+# Governor services that are not necessarily ours but already keep the CPU at
+# performance. If one of these exists we leave it alone instead of adding ours.
+KNOWN_GOVERNOR_UNITS = ("cpu-performance.service", "reaper-performance.service",
+                        "nirupi-performance.service")
+KNOWN_GOVERNOR_RUNIT = ("reaper-governor", "cpu-performance")
+
 # DAW-friendly PipeWire defaults. 48 kHz / 44.1 kHz are the common rates; the
 # low quantum keeps round-trip latency down without starving the CPU.
 PIPEWIRE_DAW_CONF = """# Written by reaper-suite: low-latency profile for REAPER.
@@ -1488,11 +1517,162 @@ def is_rtprio_configured() -> bool:
     return has_rt and has_mem
 
 
-def kernel_has_threadirqs() -> bool:
+def read_kernel_cmdline() -> str:
     try:
-        return "threadirqs" in Path("/proc/cmdline").read_text()
+        return Path("/proc/cmdline").read_text(errors="replace")
     except OSError:
-        return False
+        return ""
+
+
+def cmdline_has(token: str) -> bool:
+    """True when a bare flag or key=value is on the running kernel cmdline."""
+    key = token.split("=", 1)[0]
+    return any(f == token or f.split("=", 1)[0] == key
+               for f in read_kernel_cmdline().split())
+
+
+def kernel_has_threadirqs() -> bool:
+    return cmdline_has("threadirqs")
+
+
+def kernel_config_text() -> str:
+    """The compiled config for the running kernel, when the distro ships it."""
+    import platform
+    release = platform.release()
+    candidates = [Path(f"/boot/config-{release}")]
+    if release:
+        candidates.append(Path(f"/lib/modules/{release}/config"))
+    for path in candidates:
+        try:
+            return path.read_text(errors="replace")
+        except OSError:
+            continue
+    try:
+        import gzip
+        return gzip.decompress(Path("/proc/config.gz").read_bytes()).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def running_preempt_mode() -> str:
+    """The preemption model in effect: full, voluntary, none or rt ("" unknown)."""
+    for field in read_kernel_cmdline().split():
+        if field.startswith("preempt="):
+            return field.split("=", 1)[1].strip()
+    try:
+        value = Path("/sys/kernel/debug/sched/preempt").read_text().strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    cfg = kernel_config_text()
+    if "CONFIG_PREEMPT_RT=y" in cfg:
+        return "rt"
+    if "CONFIG_PREEMPT_NONE=y" in cfg:
+        return "none"
+    if "CONFIG_PREEMPT_VOLUNTARY=y" in cfg:
+        return "voluntary"
+    if "CONFIG_PREEMPT=y" in cfg:
+        return "full"
+    return ""
+
+
+def preempt_is_full() -> bool:
+    return running_preempt_mode() in ("full", "rt")
+
+
+def bootloader() -> str:
+    """Which bootloader owns the kernel cmdline: grub, systemd-boot or unknown."""
+    if (GRUB_DEFAULT_FILE.exists() or GRUB_CFG.exists()) \
+            and find_program("update-grub", "grub-mkconfig"):
+        return "grub"
+    if SYSTEMD_BOOT_ENTRIES.exists() and find_program("bootctl"):
+        return "systemd-boot"
+    return "unknown"
+
+
+def _grub_add_tokens(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
+    try:
+        text = GRUB_DEFAULT_FILE.read_text(errors="replace")
+    except OSError as exc:
+        return False, f"cannot read {GRUB_DEFAULT_FILE}: {exc}"
+    match = re.search(r"^(GRUB_CMDLINE_LINUX_DEFAULT=)(.*)$", text, re.M)
+    if match:
+        raw = match.group(2).strip()
+        value = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw
+        current = value.split()
+        keys = {t.split("=", 1)[0] for t in current}
+        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
+        if not missing:
+            return True, "already set"
+        line = 'GRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(current + missing) + '"'
+        text = text[:match.start()] + line + text[match.end():]
+    else:
+        line = 'GRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(tokens) + '"'
+        text = text.rstrip("\n") + "\n" + line + "\n"
+    _backup_file(GRUB_DEFAULT_FILE)
+    if not _write_system_file(prefix, GRUB_DEFAULT_FILE, text):
+        return False, f"could not write {GRUB_DEFAULT_FILE} (needs root)"
+    update_grub = find_program("update-grub")
+    grub_mkconfig = find_program("grub-mkconfig")
+    if update_grub:
+        rc = run(prefix + [update_grub]).returncode
+    elif grub_mkconfig:
+        rc = run(prefix + [grub_mkconfig, "-o", str(GRUB_CFG)]).returncode
+    else:
+        return True, "wrote the config; run update-grub by hand"
+    return (True, "ok") if rc == 0 else (False, "wrote the config but update-grub failed")
+
+
+def _systemd_boot_add_tokens(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
+    entries = sorted(SYSTEMD_BOOT_ENTRIES.glob("*.conf"))
+    if not entries:
+        return False, "no systemd-boot entries found"
+    changed = 0
+    for entry in entries:
+        try:
+            text = entry.read_text(errors="replace")
+        except OSError:
+            continue
+        match = re.search(r"^(\s*options\s+)(.*)$", text, re.M)
+        if not match:
+            continue
+        current = match.group(2).split()
+        keys = {t.split("=", 1)[0] for t in current}
+        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
+        if not missing:
+            continue
+        line = match.group(1) + " ".join(current + missing)
+        new_text = text[:match.start()] + line + text[match.end():]
+        _backup_file(entry)
+        if not _write_system_file(prefix, entry, new_text):
+            return False, f"could not write {entry}"
+        changed += 1
+    return True, "ok" if changed else "already set"
+
+
+def add_kernel_cmdline(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
+    """Add tokens to the persistent kernel cmdline for the active bootloader."""
+    loader = bootloader()
+    if loader == "grub":
+        return _grub_add_tokens(tokens, prefix)
+    if loader == "systemd-boot":
+        return _systemd_boot_add_tokens(tokens, prefix)
+    return False, "unsupported bootloader (set the kernel cmdline by hand)"
+
+
+def existing_governor_service() -> Path | None:
+    """A governor service that already keeps the CPU at performance."""
+    for name in KNOWN_GOVERNOR_UNITS:
+        unit = Path("/etc/systemd/system") / name
+        if unit.exists():
+            return unit
+    for name in KNOWN_GOVERNOR_RUNIT:
+        for base in ("/etc/sv", "/var/service"):
+            path = Path(base) / name
+            if path.exists():
+                return path
+    return None
 
 
 @dataclass
@@ -1547,23 +1727,40 @@ def audio_diagnostics() -> list[AudioFinding]:
     gov = cpu_governor()
     govs = cpu_governors_available()
     want_perf = "performance" in govs
+    gov_service = existing_governor_service()
+    gov_ok = gov == "performance" or not want_perf or gov_service is not None
+    gov_detail = gov or "unknown"
+    if gov_service is not None and gov != "performance":
+        gov_detail += f" (kept by {gov_service.name})"
     findings.append(AudioFinding(
-        "governor", "CPU governor", gov == "performance" or not want_perf,
-        gov or "unknown",
-        fixable=want_perf,
+        "governor", "CPU governor", gov_ok, gov_detail,
+        fixable=want_perf and gov_service is None and gov != "performance",
         action="set performance (permanent on a desktop, only with REAPER on a laptop)",
         hint="echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor",
     ))
 
     # 5. threadirqs.
+    th = kernel_has_threadirqs()
     findings.append(AudioFinding(
-        "threadirqs", "threadirqs (kernel)", kernel_has_threadirqs(),
-        "active" if kernel_has_threadirqs() else "not active",
-        fixable=False,
-        hint="add 'threadirqs' to the kernel cmdline (GRUB/runit) for steadier IRQ handling",
+        "threadirqs", "threadirqs (kernel)", th,
+        "active" if th else "not active",
+        fixable=not th and bootloader() != "unknown",
+        action="add 'threadirqs' to the kernel cmdline",
+        hint="add 'threadirqs' to the kernel cmdline (GRUB/systemd-boot) for steadier IRQ handling",
     ))
 
-    # 6. PipeWire present and its quantum.
+    # 6. Full preemption.
+    preempt = running_preempt_mode()
+    preempt_ok = preempt in ("full", "rt")
+    findings.append(AudioFinding(
+        "preempt", "Full preemption (kernel)", preempt_ok,
+        preempt or "unknown",
+        fixable=not preempt_ok and bootloader() != "unknown",
+        action="add 'preempt=full' to the kernel cmdline",
+        hint="add 'preempt=full' to the kernel cmdline (GRUB/systemd-boot) for lower latency",
+    ))
+
+    # 7. PipeWire present and its quantum.
     pw = have("pipewire")
     findings.append(AudioFinding(
         "pipewire", "PipeWire", bool(pw), pw or "missing",
@@ -1578,7 +1775,7 @@ def audio_diagnostics() -> list[AudioFinding]:
         hint="quantum 256, 48 kHz, allowed rates 44.1-96 kHz",
     ))
 
-    # 7. Realtime scheduling usable right now?
+    # 8. Realtime scheduling usable right now?
     rt_ok = rt_group is not None and has_rt and has_mem
     findings.append(AudioFinding(
         "rt-usable", "Realtime available now", rt_ok,
@@ -1587,7 +1784,7 @@ def audio_diagnostics() -> list[AudioFinding]:
         hint="needs group + limits, then a log out and back in",
     ))
 
-    # 8. Virtual memory swappiness.
+    # 9. Virtual memory swappiness.
     sw = ""
     try:
         sw = Path("/proc/sys/vm/swappiness").read_text().strip()
@@ -1600,7 +1797,7 @@ def audio_diagnostics() -> list[AudioFinding]:
         hint="sudo sysctl -w vm.swappiness=10",
     ))
 
-    # 9. Latency tooling.
+    # 10. Latency tooling.
     findings.append(AudioFinding(
         "tools", "Latency tools", bool(have("chrt") and have("taskset")),
         ", ".join(t for t in ("chrt", "taskset", "rtirq") if have(t)) or "missing",
@@ -1711,10 +1908,14 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
         finally:
             tmp.unlink(missing_ok=True)
 
-    # 5. CPU governor: permanent on a desktop, on-demand on a laptop.
+    # 5. CPU governor: permanent on a desktop, on-demand on a laptop. Leave an
+    # existing governor service (ours or someone else's) untouched.
     govs = cpu_governors_available()
+    existing = existing_governor_service()
     if "performance" in govs:
-        if is_laptop():
+        if existing is not None:
+            done.append(f"CPU governor already handled by {existing.name} - skipped")
+        elif is_laptop():
             if _install_reaper_governor_units(distro, prefix):
                 done.append("CPU governor: performance while REAPER runs (laptop mode)")
             else:
@@ -1724,6 +1925,24 @@ def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], 
                 done.append("CPU governor: performance, permanently (desktop)")
             else:
                 failed.append("CPU governor service (needs root)")
+
+    # 6. Kernel cmdline: threaded IRQs and full preemption (persistent).
+    wanted = []
+    if not kernel_has_threadirqs():
+        wanted.append("threadirqs")
+    if not preempt_is_full():
+        wanted.append("preempt=full")
+    if wanted:
+        if can_root:
+            ok, msg = add_kernel_cmdline(wanted, prefix)
+            if ok:
+                done.append(f"kernel cmdline: {' '.join(wanted)} (reboot to apply)")
+            else:
+                failed.append(f"kernel cmdline ({msg})")
+        else:
+            failed.append("kernel cmdline (needs root)")
+    else:
+        done.append("kernel cmdline already tuned (threadirqs, preempt=full)")
 
     return done, failed
 
