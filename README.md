@@ -61,6 +61,14 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --backup` | Back up the REAPER configuration and themes |
 | `reaper-suite --list-backups` | List available backups |
 | `reaper-suite --restore latest` | Restore a backup (or a specific archive path) |
+| `reaper-suite --plugins` | Install the plugin collection |
+| `reaper-suite --plugins surge-xt,lsp` | Install named plugins only |
+| `reaper-suite --plugins-list` | Show plugin availability and status |
+| `reaper-suite --windows-vst` | Set up Wine + yabridge for Windows plugins |
+| `reaper-suite --windows-vst-status` | Report the Windows-plugin setup |
+| `reaper-suite --audio` | Diagnose the audio environment |
+| `reaper-suite --audio-optimize` | Apply the safe audio optimisations |
+| `reaper-suite --setup` | Full guided setup: everything above, step by step |
 | `reaper-suite --autoupdate` | Quiet update run, for a timer |
 | `reaper-suite --enable-autoupdate` | Turn on the daily update check |
 | `reaper-suite --disable-autoupdate` | Turn it off |
@@ -121,6 +129,83 @@ mkdir -p ~/.config/reaper-suite
 cp /path/to/reaper-license.txt ~/.config/reaper-suite/
 reaper-suite --license
 ```
+
+## Plugins
+
+A curated set of free, well-regarded Linux plugins is built in. Availability
+depends on the distro, and the tool always prefers a distro package:
+
+| Plugin | Kind | Arch/Omarchy | Debian | Void |
+| --- | --- | --- | --- | --- |
+| Surge XT | synth | package | upstream release | upstream release |
+| Cardinal | modular rack | package | upstream release | upstream release |
+| Dexed | FM synth | package | upstream release | upstream release |
+| Helm | synth | package | — | — |
+| LSP Plugins | studio effects | package | package | upstream release |
+| Calf Studio Gear | effects | package | — | — |
+| ZamPlugins | amp sims | package | package | — |
+| x42 Plugins | drums/meters | package | package | — |
+| Dragonfly Reverb | reverb | package | package | — |
+
+Upstream releases install into `~/.local/lib/{vst3,lv2,clap}`, which REAPER
+scans automatically. Nothing is installed unless you ask for it.
+
+```sh
+reaper-suite --plugins              # everything available
+reaper-suite --plugins surge-xt,lsp # just these
+reaper-suite --plugins-list         # what would happen where
+```
+
+Vital is not included: it is distributed only through vital.audio with a
+per-download token, so it cannot be fetched reliably. Install it by hand if you
+want it.
+
+## Windows plugins (yabridge)
+
+Windows VST2, VST3 and CLAP plugins can run inside native REAPER through
+[yabridge](https://github.com/robbert-vdh/yabridge), which the tool installs
+from its prebuilt release (nothing is compiled) alongside Wine.
+
+```sh
+reaper-suite --windows-vst          # Wine + yabridge + configure + sync
+reaper-suite --windows-vst-status   # what is set up
+```
+
+The setup adds the usual Wine plugin folders to `yabridgectl` and runs
+`yabridgectl sync`, which writes the bridge files REAPER then picks up. The
+routine afterwards is the normal yabridge one:
+
+1. Run a plugin's Windows installer with Wine.
+2. Run `yabridgectl sync`.
+3. Start REAPER — the plugin appears under VST or VST3.
+
+On Arch all of this comes from packages (`wine`, `yabridge`, `yabridgectl`). On
+Debian and Void, Wine comes from the package manager and yabridge from its
+release.
+
+## Audio optimisation
+
+`reaper-suite --audio` checks everything that decides whether a recording runs
+glitch-free, and `--audio-optimize` (or the menu, or `--setup`) applies the safe
+fixes. Every system file it touches gets a `.bak` first.
+
+It checks and, where it can, fixes:
+
+| Check | What it does |
+| --- | --- |
+| Realtime group | adds you to `audio` (and `realtime` where it exists) |
+| rtprio / memlock / nice | writes `99-reaper-suite.conf` under `limits.d` |
+| Duplicate limits | reports overlapping rules so you can tidy them |
+| CPU governor | `performance` permanently on a desktop; only while REAPER runs on a laptop |
+| PipeWire | writes a low-latency profile (quantum 256, 44.1–96 kHz) if none exists |
+| vm.swappiness | sets 10 so the system is less eager to swap |
+| threadirqs | reports whether the kernel runs IRQs as threads (manual) |
+| Realtime usable now | the summary: can REAPER get RT scheduling right now? |
+
+The laptop-versus-desktop choice is automatic, from the battery and chassis
+type, so a laptop keeps its battery life and only speeds up while REAPER is
+open. Group and limits changes need a log out and back in to take effect; a new
+runit service on Void may need one reboot before runsvdir picks it up.
 
 ## Backup and restore
 

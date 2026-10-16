@@ -472,6 +472,269 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# Plugins and Windows VST support
+# --------------------------------------------------------------------------
+
+def action_plugins(distro: core.Distro, *, keys: list[str] | None = None,
+                   quiet: bool = False) -> int:
+    """Install or update plugins from the catalog."""
+    methods = core.plugin_available(distro)
+    if not keys:
+        keys = [k for k in core.PLUGIN_ORDER]
+    rc = 0
+
+    # Package-managed plugins go through one transaction per package manager.
+    pkg_keys = [k for k in keys if methods.get(k) == "package"]
+    if pkg_keys:
+        names = [core.PLUGIN_CATALOG[k].packages[distro.id] for k in pkg_keys]
+        if not core.can_elevate():
+            tui.warn("No sudo/doas available — cannot install these from packages.")
+        else:
+            to_install = [n for k, n in zip(pkg_keys, names) if not core.package_installed(distro, n)]
+            if to_install:
+                if not quiet:
+                    tui.info(f"Installerar: {', '.join(to_install)}")
+                if core.install_packages(distro, to_install, noninteractive=quiet):
+                    for k, n in zip(pkg_keys, names):
+                        if core.package_installed(distro, n) and not quiet:
+                            tui.ok(f"{core.PLUGIN_CATALOG[k].name}")
+                else:
+                    tui.warn("Paketinstallationen misslyckades.")
+                    rc = 1
+            elif not quiet:
+                for k in pkg_keys:
+                    tui.dim(f"{core.PLUGIN_CATALOG[k].name} redan installerad.")
+
+    # AUR, where a helper exists.
+    aur_keys = [k for k in keys if methods.get(k) == "aur"]
+    if aur_keys:
+        for k in aur_keys:
+            p = core.PLUGIN_CATALOG[k]
+            if not quiet:
+                tui.info(f"Installerar {p.name} från AUR…")
+            if not core.install_aur_packages([p.aur], noninteractive=quiet):
+                tui.warn(f"{p.name}: AUR-installationen misslyckades.")
+                rc = 1
+
+    # Upstream releases.
+    rel_keys = [k for k in keys if methods.get(k) == "release"]
+    for k in rel_keys:
+        p = core.PLUGIN_CATALOG[k]
+        rel = core.latest_plugin_release(p)
+        if not rel:
+            tui.warn(f"{p.name}: kunde inte hitta någon release.")
+            rc = 1
+            continue
+        version, url = rel
+        if core.plugin_installed(distro, k) and not quiet:
+            tui.dim(f"{p.name} redan installerad.")
+            continue
+        try:
+            if not quiet:
+                tui.info(f"Hämtar {p.name} {version}…")
+            core.install_plugin_release(p, version, url)
+            if not quiet:
+                tui.ok(f"{p.name} {version} → ~/.local/lib")
+        except Exception as exc:  # noqa: BLE001
+            tui.warn(f"{p.name}: {exc}")
+            rc = 1
+
+    # Report anything the catalog knows but this machine cannot install.
+    missing = [k for k in keys if not methods.get(k)]
+    if missing and not quiet:
+        for k in missing:
+            p = core.PLUGIN_CATALOG[k]
+            tui.warn(f"{p.name}: inte tillgänglig på {distro.pretty} — installera manuellt.")
+
+    if not quiet:
+        tui.dim("Kör 'reaper-suite --plugins-list' för status.")
+    return rc
+
+
+def action_plugins_list(distro: core.Distro) -> int:
+    methods = core.plugin_available(distro)
+    tui.header("Plugins")
+    tui.kv("System", distro.pretty)
+    print()
+    for k in core.PLUGIN_ORDER:
+        p = core.PLUGIN_CATALOG[k]
+        installed = core.plugin_installed(distro, k)
+        mark = tui.C.green("✓") if installed else tui.C.dim("·")
+        how = {
+            "package": "paket", "aur": "AUR", "release": "release", "": "saknas",
+        }.get(methods.get(k, ""), "?")
+        state = tui.C.green("installerad") if installed else tui.C.dim(how)
+        print(f"  {mark} {p.name:<18} {p.category:<11} {state}")
+        print(f"      {tui.C.dim(p.summary)}")
+    return 0
+
+
+def action_plugins_menu(distro: core.Distro) -> int:
+    methods = core.plugin_available(distro)
+    labels = []
+    for k in core.PLUGIN_ORDER:
+        p = core.PLUGIN_CATALOG[k]
+        how = {"package": "paket", "aur": "AUR", "release": "release", "": "saknas"}.get(methods.get(k, ""), "?")
+        labels.append(f"{p.name} — {p.category} ({how})")
+    picked = tui.checklist(labels, preselected=[labels[i] for i, k in enumerate(core.PLUGIN_ORDER)
+                                                if not core.plugin_installed(distro, k) and methods.get(k)])
+    keys = [core.PLUGIN_ORDER[i] for i, lbl in enumerate(labels) if lbl in picked]
+    if not keys:
+        tui.info("Inga plugins valda.")
+        return 0
+    return action_plugins(distro, keys=keys)
+
+
+def action_windows_vst(distro: core.Distro, *, wine_staging: bool = False,
+                       quiet: bool = False) -> int:
+    """Set up Wine + yabridge for running Windows VST2/VST3/CLAP in REAPER."""
+    rc = 0
+    status = core.windows_vst_status()
+
+    # 1. Wine
+    if not status["wine"]:
+        if not quiet:
+            tui.info("Installerar Wine…")
+        if not core.install_wine(distro, staging=wine_staging, noninteractive=quiet):
+            tui.warn("Kunde inte installera Wine automatiskt — installera det manuellt.")
+            rc = 1
+    elif not quiet:
+        tui.dim(f"Wine finns: {status['wine']}")
+
+    # 2. yabridge
+    if distro.uses_pacman and core.package_available(distro, "yabridge"):
+        names = ["yabridge", "yabridgectl"]
+        todo = [n for n in names if not core.package_installed(distro, n)]
+        if todo and core.can_elevate():
+            if not quiet:
+                tui.info(f"Installerar {', '.join(todo)}…")
+            core.install_packages(distro, todo, noninteractive=quiet)
+    if not core._yabridge_bin_dir():
+        rel = core.latest_yabridge()
+        if not rel:
+            tui.warn("Kunde inte hitta någon yabridge-release.")
+            return 1
+        version, url = rel
+        try:
+            if not quiet:
+                tui.info(f"Hämtar yabridge {version}…")
+            core.install_yabridge_release(version, url)
+            if not quiet:
+                tui.ok(f"yabridge {version} → {core.YABRIDGE_SHARE}")
+        except Exception as exc:  # noqa: BLE001
+            tui.warn(f"yabridge: {exc}")
+            return 1
+    elif not quiet:
+        tui.dim("yabridge finns redan.")
+
+    # 3. Configure and sync
+    if core._yabridgectl_path():
+        if core.yabridgectl_configure(verbose=not quiet):
+            if not quiet:
+                tui.ok("yabridgectl-synk klar — bridgade plugins syns nu i REAPER.")
+        else:
+            tui.warn("yabridgectl sync misslyckades (kör det manuellt efteråt).")
+            rc = 1
+    else:
+        tui.warn("yabridgectl saknas på PATH.")
+        rc = 1
+
+    if not quiet:
+        _windows_vst_guide(distro)
+    return rc
+
+
+def _windows_vst_guide(distro: core.Distro) -> None:
+    prefix = core._wine_prefix()
+    print()
+    tui.header("Så använder du Windows-plugins")
+    print(f"  1. Sätt upp ett Wine-prefix (en gång):")
+    print(f"       {tui.C.dim('WINEPREFIX=' + str(prefix) + ' winecfg')}")
+    print(f"  2. Installera en Windows-plugin genom att köra dess .exe:")
+    print(f"       {tui.C.dim('wine /sökväg/till/plugin-installer.exe')}")
+    print(f"  3. Låt yabridgectl hitta den och bygga bryggorna:")
+    print(f"       {tui.C.dim('yabridgectl sync')}")
+    print(f"  4. Starta REAPER — pluginen dyker upp under VST3/VST.")
+    print()
+    dirs = core.windows_plugin_dirs()
+    if dirs:
+        tui.kv("Wine-pluginmappar", "")
+        for d in dirs:
+            print(f"      {tui.C.dim(str(d))}")
+    else:
+        tui.dim("Inga Windows-pluginmappar hittades ännu — skapas när du installerar en plugin.")
+
+
+def action_windows_vst_status(distro: core.Distro) -> int:
+    status = core.windows_vst_status()
+    tui.header("Windows-VST-stöd (yabridge)")
+    tui.kv("Wine", status["wine"] or tui.C.yellow("saknas"))
+    tui.kv("yabridge", status["yabridge"] or tui.C.yellow("saknas"))
+    tui.kv("yabridgectl", status["yabridgectl"] or tui.C.yellow("saknas"))
+    ver = core.installed_yabridge_version(distro)
+    tui.kv("Version", ver or tui.C.dim("okänd"))
+    print()
+    dirs = core.windows_plugin_dirs()
+    if dirs:
+        tui.kv("Wine-pluginmappar", "")
+        for d in dirs:
+            print(f"      {d}")
+    else:
+        tui.dim("Inga Windows-pluginmappar hittades.")
+    return 0
+
+
+def action_full_setup(distro: core.Distro) -> int:
+    """Guide through a complete, working REAPER setup in one pass.
+
+    Installs/updates REAPER, SWS and ReaPack, the recommended plugins, the
+    Windows-plugin bridge, applies the audio optimisations, and installs the
+    licence — each step confirmed, so nothing happens that you did not ask for.
+    """
+    tui.header("Komplett uppsättning")
+    print("  Detta går igenom:")
+    print("    1. REAPER, SWS och ReaPack (senaste versionerna)")
+    print("    2. Rekommenderade plugins")
+    print("    3. Windows-VST-stöd (Wine + yabridge)")
+    print("    4. Ljudoptimering för inspelning")
+    print("    5. Licens")
+    print()
+
+    if not tui.confirm("Fortsätt?", default=True):
+        return 0
+
+    print()
+    tui.info("Steg 1: REAPER, SWS och ReaPack")
+    action_install(distro, tools=list(TOOLS))
+
+    print()
+    if tui.confirm("Steg 2: installera rekommenderade plugins?", default=True):
+        action_plugins(distro, keys=list(core.PLUGIN_ORDER))
+
+    print()
+    if tui.confirm("Steg 3: aktivera Windows-VST-stöd (Wine + yabridge)?", default=True):
+        action_windows_vst(distro)
+
+    print()
+    if tui.confirm("Steg 4: optimera ljudmiljön för inspelning?", default=True):
+        done, failed = core.optimize_audio(distro)
+        for line in done:
+            tui.ok(line)
+        for line in failed:
+            tui.warn(f"kunde inte: {line}")
+        if done:
+            tui.dim("Logga ut och in (eller starta om) för att allt ska slå igenom.")
+
+    print()
+    tui.info("Steg 5: licens")
+    ensure_license()
+
+    print()
+    tui.ok("Klart. Starta REAPER och börja spela in.")
+    return 0
+
+
 def action_self_update() -> int:
     """Fetch the newest reaper-suite from GitHub, replacing the installed copy.
 
@@ -652,13 +915,17 @@ def menu(distro: core.Distro) -> int:
         print()
 
         options = [
+            ("Komplett uppsättning (REAPER + plugins + ljudmiljö)", "setup"),
             ("Install / update everything", "all"),
             ("Choose what to install", "choose"),
+            ("Plugins (synthar och effekter)", "plugins"),
+            ("Visa plugin-status", "plugins-list"),
+            ("Windows-VST-stöd (Wine + yabridge)", "windows-vst"),
             ("Backup inställningar och teman", "backup"),
             ("Återställ från backup", "restore"),
             ("Visa backuper", "list-backups"),
             ("Install the licence", "license"),
-            ("Audio environment checks", "audio"),
+            ("Ljudmiljö och optimering", "audio"),
             ("Refresh version info", "refresh"),
             ("Toggle automatic updates", "toggle-auto"),
             ("Self-update reaper-suite", "self"),
@@ -671,7 +938,10 @@ def menu(distro: core.Distro) -> int:
 
         if action == "quit":
             return 0
-        if action == "all":
+        if action == "setup":
+            action_full_setup(distro)
+            tui.pause()
+        elif action == "all":
             action_install(distro, tools=list(TOOLS))
             tui.pause()
         elif action == "choose":
@@ -686,6 +956,15 @@ def menu(distro: core.Distro) -> int:
             tui.pause()
         elif action == "backup":
             action_backup()
+            tui.pause()
+        elif action == "plugins":
+            action_plugins_menu(distro)
+            tui.pause()
+        elif action == "plugins-list":
+            action_plugins_list(distro)
+            tui.pause()
+        elif action == "windows-vst":
+            action_windows_vst(distro)
             tui.pause()
         elif action == "restore":
             action_restore()
@@ -711,14 +990,68 @@ def menu(distro: core.Distro) -> int:
             tui.pause()
 
 
-def show_audio_checks() -> None:
-    tui.header("Audio environment")
-    for check in core.audio_checks():
-        mark = tui.C.green("✓") if check.ok else tui.C.yellow("!")
-        print(f"  {mark} {check.name:<18} {check.detail}")
-        if not check.ok and check.hint:
-            for line in check.hint.splitlines():
+def show_audio_checks(*, allow_fix: bool = True) -> None:
+    """Full audio diagnostics. When allow_fix is true, offers the safe fixes."""
+    findings = core.audio_diagnostics()
+    laptop = core.is_laptop()
+    model, cores = core.cpu_model()
+
+    tui.header("Ljudmiljö för REAPER")
+    tui.kv("Dator", f"{model} ({cores} trådar)")
+    tui.kv("Typ", "laptop" if laptop else "stationär")
+    tui.kv("CPU-governor", core.cpu_governor() or "okänd")
+    print()
+
+    problems = [f for f in findings if not f.ok]
+    for f in findings:
+        mark = tui.C.green("✓") if f.ok else tui.C.yellow("!")
+        print(f"  {mark} {f.label:<30} {f.detail}")
+
+    # Show the hints for anything broken.
+    for f in problems:
+        if f.hint:
+            for line in f.hint.splitlines():
                 print(f"      {tui.C.dim(line)}")
+
+    fixable = [f for f in problems if f.fixable]
+    print()
+    if not problems:
+        tui.ok("Allt ser bra ut — redo för inspelning.")
+        return
+
+    if not fixable:
+        tui.warn(f"{len(problems)} sak(er) att åtgärda manuellt (se ovan).")
+        return
+
+    if not allow_fix:
+        tui.info(f"{len(fixable)} sak(er) kan åtgärdas automatiskt:")
+        for f in fixable:
+            print(f"      • {f.label}: {f.action}")
+        tui.dim("Kör 'reaper-suite --audio-optimize' för att åtgärda dem.")
+        return
+
+    tui.info(f"{len(fixable)} sak(er) kan reaper-suite åtgärda automatiskt:")
+    for f in fixable:
+        print(f"      • {f.label}: {f.action}")
+    print()
+
+    if not tui.confirm("Vill du åtgärda dessa nu?", default=True):
+        tui.info("Inget ändrat. Kör 'reaper-suite --audio-optimize' när du vill.")
+        return
+
+    distro = core.detect_distro()
+    done, failed = core.optimize_audio(distro)
+    print()
+    for line in done:
+        tui.ok(line)
+    for line in failed:
+        tui.warn(f"kunde inte: {line}")
+    if done:
+        tui.dim("Logga ut och in (eller starta om) för att grupp- och limits-ändringar ska slå igenom.")
+        if any("CPU-governor" in d for d in done):
+            tui.dim("Ny runit/systemd-tjänst: starta om en gång om governor-bytet inte syns direkt.")
+    elif not failed:
+        tui.info("Inget att ändra.")
 
 
 # --------------------------------------------------------------------------
@@ -741,6 +1074,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"tarball install prefix (default {core.DEFAULT_PREFIX})")
     p.add_argument("--license", action="store_true", help="show/install the REAPER licence")
     p.add_argument("--audio", action="store_true", help="run the audio environment checks")
+    p.add_argument("--audio-optimize", action="store_true",
+                   help="check the audio environment and apply the safe fixes")
+    p.add_argument("--setup", action="store_true",
+                   help="full guided setup: REAPER, plugins, Windows VST, audio, licence")
     p.add_argument("--backup", action="store_true",
                    help="back up the REAPER configuration")
     p.add_argument("--backup-sections", metavar="LIST",
@@ -751,6 +1088,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="restore a backup archive (or 'latest')")
     p.add_argument("--restore-sections", metavar="LIST",
                    help="sections for --restore")
+    p.add_argument("--plugins", metavar="LIST", nargs="?", const="all",
+                   help="install plugins (comma list, or omit for everything)")
+    p.add_argument("--plugins-list", action="store_true",
+                   help="show plugin availability and status")
+    p.add_argument("--windows-vst", action="store_true",
+                   help="set up Wine + yabridge for running Windows plugins")
+    p.add_argument("--windows-vst-status", action="store_true",
+                   help="report the Windows-plugin setup")
+    p.add_argument("--wine-staging", action="store_true",
+                   help="use wine-staging rather than plain wine")
     p.add_argument("--autoupdate", action="store_true", help="quiet update run (for a timer)")
     p.add_argument("--enable-autoupdate", action="store_true")
     p.add_argument("--disable-autoupdate", action="store_true")
@@ -776,7 +1123,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.disable_autoupdate:
         return disable_autoupdate()
     if args.audio:
-        show_audio_checks()
+        show_audio_checks(allow_fix=False)
+        return 0
+    if args.setup:
+        return action_full_setup(distro)
+    if args.audio_optimize:
+        done, failed = core.optimize_audio(distro)
+        for line in done:
+            tui.ok(line)
+        for line in failed:
+            tui.warn(f"kunde inte: {line}")
+        if done:
+            tui.dim("Logga ut och in för att grupp- och limits-ändringar ska slå igenom.")
+        elif not failed:
+            tui.info("Inget att åtgärda.")
         return 0
     if args.list_backups:
         return action_list_backups()
@@ -787,6 +1147,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if action_backup(sections=sections, note=args.backup_note or "") else 1
     if args.restore:
         return action_restore_cli(args.restore, args.restore_sections)
+    if args.plugins_list:
+        return action_plugins_list(distro)
+    if args.windows_vst_status:
+        return action_windows_vst_status(distro)
+    if args.plugins is not None:
+        if args.plugins == "all":
+            keys = list(core.PLUGIN_ORDER)
+        else:
+            keys = [k.strip().lower() for k in args.plugins.split(",") if k.strip()]
+            bad = [k for k in keys if k not in core.PLUGIN_CATALOG]
+            if bad:
+                tui.warn(f"Okänd(a) plugin(s): {', '.join(bad)}")
+                return 2
+        return action_plugins(distro, keys=keys)
+    if args.windows_vst:
+        return action_windows_vst(distro, wine_staging=args.wine_staging)
     if args.license:
         return action_license(distro)
     if args.check:

@@ -1111,6 +1111,32 @@ def refresh_package_db(distro: Distro, *, noninteractive: bool = False) -> None:
         run(sudo_prefix() + ["xbps-install", "-S"], capture=False)
 
 
+def aur_helper() -> str | None:
+    """The AUR helper to use on Arch, if one is installed."""
+    for helper in ("yay", "paru"):
+        if have(helper):
+            return helper
+    return None
+
+
+def install_aur_packages(packages: list[str], *, noninteractive: bool = False) -> bool:
+    """Install from the AUR with yay or paru. Never prompts for a helper choice."""
+    helper = aur_helper()
+    if not helper or not packages:
+        return False
+    cmd = [helper, "-S", "--needed", "--noconfirm", *packages]
+    res = run(cmd, capture=False)
+    return res.returncode == 0
+
+
+def aur_available(package: str) -> bool:
+    """Ask the AUR helper whether a package exists, without installing it."""
+    helper = aur_helper()
+    if not helper:
+        return False
+    return run([helper, "-Si", package]).returncode == 0
+
+
 # --------------------------------------------------------------------------
 # Licence handling
 # --------------------------------------------------------------------------
@@ -1312,16 +1338,7 @@ def audio_checks() -> list[AudioCheck]:
     ))
 
     # rtprio / memlock limits.
-    limits = ""
-    try:
-        limits = Path("/etc/security/limits.conf").read_text(errors="replace")
-    except OSError:
-        pass
-    for d in sorted(Path("/etc/security/limits.d").glob("*.conf")) if Path("/etc/security/limits.d").exists() else []:
-        try:
-            limits += d.read_text(errors="replace")
-        except OSError:
-            pass
+    limits = read_limits()
     has_rtprio = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio", limits))
     checks.append(AudioCheck(
         "rtprio limit",
@@ -1352,6 +1369,477 @@ def audio_checks() -> list[AudioCheck]:
                              "install gtk3 — the stock libSwell targets gdk-3"))
 
     return checks
+
+
+# --------------------------------------------------------------------------
+# Audio system diagnostics and optimisation
+# --------------------------------------------------------------------------
+
+LIMITS_FILE = Path("/etc/security/limits.d/99-reaper-suite.conf")
+PIPEWIRE_USER_CONF = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
+WIREPLUMBER_USER_CONF = Path.home() / ".config" / "wireplumber" / "wireplumber.conf.d"
+GOVERNOR_SERVICE_SYSTEMD = Path("/etc/systemd/system/cpu-performance.service")
+REAPER_GOVERNOR_UNIT = Path("/etc/systemd/system/reaper-performance.service")
+
+# DAW-friendly PipeWire defaults. 48 kHz / 44.1 kHz are the common rates; the
+# low quantum keeps round-trip latency down without starving the CPU.
+PIPEWIRE_DAW_CONF = """# Written by reaper-suite: low-latency profile for REAPER.
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 44100 48000 88200 96000 ]
+    default.clock.quantum       = 256
+    default.clock.min-quantum   = 32
+    default.clock.max-quantum   = 2048
+}
+"""
+
+
+def read_limits() -> str:
+    """Everything in limits.conf and limits.d, concatenated."""
+    text = ""
+    try:
+        text += Path("/etc/security/limits.conf").read_text(errors="replace")
+    except OSError:
+        pass
+    limits_dir = Path("/etc/security/limits.d")
+    if limits_dir.exists():
+        for f in sorted(limits_dir.glob("*.conf")):
+            try:
+                text += f.read_text(errors="replace")
+            except OSError:
+                pass
+    return text
+
+
+def user_groups() -> set[str]:
+    try:
+        import grp
+        return {grp.getgrgid(g).gr_name for g in os.getgroups()}
+    except (ImportError, KeyError):
+        return set()
+
+
+def is_laptop() -> bool:
+    """A machine with a battery is treated as a laptop."""
+    ps = Path("/sys/class/power_supply")
+    if ps.exists():
+        for entry in ps.iterdir():
+            if entry.name.upper().startswith("BAT"):
+                return True
+    chassis = Path("/sys/class/dmi/id/chassis_type")
+    if chassis.exists():
+        try:
+            ctype = int(chassis.read_text().strip())
+            # 8/9/10/14 are portable chassis types per the DMI spec.
+            if ctype in (8, 9, 10, 11, 14, 30, 31, 32):
+                return True
+            if ctype in (3, 4, 5, 6, 7, 16, 17, 35, 36):
+                return False
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def cpu_governor() -> str:
+    try:
+        return Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
+    except OSError:
+        return ""
+
+
+def cpu_governors_available() -> list[str]:
+    try:
+        return Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors").read_text().split()
+    except OSError:
+        return []
+
+
+def cpu_model() -> tuple[str, int]:
+    model = ""
+    try:
+        for line in Path("/proc/cpuinfo").read_text(errors="replace").splitlines():
+            if line.startswith("model name"):
+                model = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    return model, os.cpu_count() or 1
+
+
+def existing_daw_pipewire_conf() -> Path | None:
+    """Any existing PipeWire profile that already sets a DAW-style quantum."""
+    for d in (PIPEWIRE_USER_CONF, Path("/etc/pipewire/pipewire.conf.d")):
+        if not d.exists():
+            continue
+        for f in d.glob("*.conf"):
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            if "default.clock.quantum" in text and re.search(r"quantum\s*=\s*\d{1,4}", text):
+                return f
+    return None
+
+
+def pipewire_conf_present() -> bool:
+    return (PIPEWIRE_USER_CONF / "99-reaper-daw.conf").exists() or bool(existing_daw_pipewire_conf())
+
+
+def is_rtprio_configured() -> bool:
+    """True when @audio has both rtprio and memlock set somewhere."""
+    text = read_limits()
+    has_rt = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio\s+\d+", text))
+    has_mem = bool(re.search(r"@?(audio|realtime)\s+-\s+memlock\s+", text))
+    return has_rt and has_mem
+
+
+def kernel_has_threadirqs() -> bool:
+    try:
+        return "threadirqs" in Path("/proc/cmdline").read_text()
+    except OSError:
+        return False
+
+
+@dataclass
+class AudioFinding:
+    key: str
+    label: str
+    ok: bool
+    detail: str
+    fixable: bool = False      # can reaper-suite change this automatically?
+    action: str = ""           # short description of the fix
+    hint: str = ""             # manual instruction when not fixable
+
+
+def audio_diagnostics() -> list[AudioFinding]:
+    """A full check of everything that affects real-time audio on this machine."""
+    findings: list[AudioFinding] = []
+    groups = user_groups()
+
+    # 1. Group membership.
+    rt_group = next((g for g in ("realtime", "audio", "jack") if g in groups), None)
+    findings.append(AudioFinding(
+        "group", "Realtime-grupp", rt_group is not None,
+        f"med i '{rt_group}'" if rt_group else "inte med i audio/realtime/jack",
+        fixable=True, action="lägg dig i 'audio'-gruppen",
+        hint="sudo usermod -aG audio $USER   (logga ut och in efteråt)",
+    ))
+
+    # 2. rtprio + memlock limits.
+    text = read_limits()
+    has_rt = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio\s+\d+", text))
+    has_mem = bool(re.search(r"@?(audio|realtime)\s+-\s+memlock\s+", text))
+    findings.append(AudioFinding(
+        "rtprio", "rtprio/memlock-limits", has_rt and has_mem,
+        "konfigurerat" if has_rt and has_mem else
+        (f"rtprio={'ja' if has_rt else 'nej'}, memlock={'ja' if has_mem else 'nej'}"),
+        fixable=True, action="skriv rtprio/memlock-regler",
+        hint="lägg i /etc/security/limits.d/99-reaper-suite.conf:\n"
+             "  @audio - rtprio 95\n  @audio - memlock unlimited\n  @audio - nice -19",
+    ))
+
+    # 3. Duplicated or conflicting rules.
+    rtprios = re.findall(r"@?(?:audio|realtime)\s+-\s+rtprio\s+(\d+)", text)
+    duplicated = len(rtprios) > 3
+    findings.append(AudioFinding(
+        "limits-clean", "Limits utan dubbletter", not duplicated,
+        "ren" if not duplicated else f"{len(rtprios)} rtprio-rader (dubbletter/överlapp)",
+        fixable=False,
+        hint="städa /etc/security/limits.d/ manuellt — flera filer sätter samma sak",
+    ))
+
+    # 4. CPU governor.
+    gov = cpu_governor()
+    govs = cpu_governors_available()
+    want_perf = "performance" in govs
+    findings.append(AudioFinding(
+        "governor", "CPU-governor", gov == "performance" or not want_perf,
+        gov or "okänd",
+        fixable=want_perf,
+        action="sätt performance (permanent på stationär, bara med REAPER på laptop)",
+        hint="echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor",
+    ))
+
+    # 5. threadirqs.
+    findings.append(AudioFinding(
+        "threadirqs", "threadirqs (kernel)", kernel_has_threadirqs(),
+        "aktivt" if kernel_has_threadirqs() else "inte aktivt",
+        fixable=False,
+        hint="lägg 'threadirqs' i kernel-cmdline (GRUB/runit) för jämnare IRQ-svar",
+    ))
+
+    # 6. PipeWire present and its quantum.
+    pw = have("pipewire")
+    findings.append(AudioFinding(
+        "pipewire", "PipeWire", bool(pw), pw or "saknas",
+        fixable=False, hint="installera pipewire för modernt ljud på Linux",
+    ))
+    existing_pw = existing_daw_pipewire_conf()
+    findings.append(AudioFinding(
+        "pw-conf", "PipeWire låg-latency-profil", bool(existing_pw),
+        f"finns: {existing_pw.name}" if existing_pw else "saknas",
+        fixable=not existing_pw,
+        action=f"skriv {PIPEWIRE_USER_CONF}/99-reaper-daw.conf" if not existing_pw else "",
+        hint="quantum 256, 48 kHz, tillåtna rates 44.1–96 kHz",
+    ))
+
+    # 7. Realtime scheduling usable right now?
+    rt_ok = rt_group is not None and has_rt and has_mem
+    findings.append(AudioFinding(
+        "rt-usable", "Realtid tillgängligt nu", rt_ok,
+        "ja" if rt_ok else "nej — REAPER får ingen RT-schemaläggning",
+        fixable=False,
+        hint="kräver grupp + limits, sedan ut- och inloggning",
+    ))
+
+    # 8. Virtual memory swappiness.
+    sw = ""
+    try:
+        sw = Path("/proc/sys/vm/swappiness").read_text().strip()
+    except OSError:
+        pass
+    findings.append(AudioFinding(
+        "swappiness", "vm.swappiness", sw.isdigit() and int(sw) <= 20,
+        sw or "okänd",
+        fixable=True, action="sätt vm.swappiness=10",
+        hint="sudo sysctl -w vm.swappiness=10",
+    ))
+
+    # 9. A dedicated audio interface in use (nice-to-have signal).
+    card = have("aplay")
+    findings.append(AudioFinding(
+        "tools", "Latensverktyg", bool(have("chrt") and have("taskset")),
+        ", ".join(t for t in ("chrt", "taskset", "rtirq") if have(t)) or "saknas",
+        fixable=False, hint="installera util-linux (chrt/taskset) för felsökning",
+    ))
+
+    return findings
+
+
+def _backup_file(path: Path) -> Path | None:
+    """Copy a system file aside before we change it."""
+    if not path.exists():
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(path.name + f".bak.{stamp}")
+    try:
+        shutil.copy2(path, backup)
+        return backup
+    except OSError:
+        return None
+
+
+def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], list[str]]:
+    """Apply safe, reversible audio optimisations.
+
+    Returns (done, failed): what changed, and what could not be changed (usually
+    because root was needed but unavailable).
+    """
+    done: list[str] = []
+    failed: list[str] = []
+    prefix = sudo_prefix(noninteractive=not do_sudo)
+    # We can attempt root work whenever an escalation tool exists; whether it
+    # succeeds (a cached credential, an askpass helper, or an interactive
+    # prompt) is reported per action.
+    can_root = os.geteuid() == 0 or bool(prefix)
+
+    # 1. Add the user to the audio group (and realtime where it exists).
+    groups = user_groups()
+    want_groups = ["audio"]
+    if have("getent") and run(["getent", "group", "realtime"]).returncode == 0:
+        want_groups.append("realtime")
+    missing = [g for g in want_groups if g not in groups]
+    if missing and can_root:
+        for g in missing:
+            if run(prefix + ["usermod", "-aG", g, os.environ.get("USER", "")]).returncode == 0:
+                done.append(f"la till dig i gruppen '{g}'")
+            else:
+                failed.append(f"gruppen '{g}' (kräver root)")
+    elif missing:
+        failed.append("gruppmedlemskap (kräver root)")
+
+    # 2. rtprio / memlock / nice limits.
+    if not is_rtprio_configured():
+        if can_root:
+            content = (
+                "# Written by reaper-suite: real-time scheduling for audio work.\n"
+                "# Allows members of 'audio' (and 'realtime') to run REAPER at\n"
+                "# real-time priority with locked memory, which is what keeps a\n"
+                "# recording glitch-free under load.\n"
+                "@audio     -  rtprio     95\n"
+                "@audio     -  memlock    unlimited\n"
+                "@audio     -  nice       -19\n"
+                "@realtime  -  rtprio     95\n"
+                "@realtime  -  memlock    unlimited\n"
+                "@realtime  -  nice       -19\n"
+            )
+            tmp = Path(tempfile.mkstemp()[1])
+            try:
+                tmp.write_text(content)
+                backup = _backup_file(LIMITS_FILE)
+                if run(prefix + ["install", "-m", "0644", str(tmp), str(LIMITS_FILE)]).returncode == 0:
+                    done.append(f"skrev {LIMITS_FILE}")
+                    if backup:
+                        done.append(f"säkerhetskopia: {backup.name}")
+                else:
+                    failed.append("rtprio/memlock-limits (kräver root)")
+            finally:
+                tmp.unlink(missing_ok=True)
+        else:
+            failed.append("rtprio/memlock-limits (kräver root)")
+
+    # 3. PipeWire low-latency profile — skip when one already exists.
+    if have("pipewire") and not existing_daw_pipewire_conf():
+        try:
+            PIPEWIRE_USER_CONF.mkdir(parents=True, exist_ok=True)
+            (PIPEWIRE_USER_CONF / "99-reaper-daw.conf").write_text(PIPEWIRE_DAW_CONF)
+            done.append(f"skrev {PIPEWIRE_USER_CONF}/99-reaper-daw.conf")
+        except OSError as exc:
+            done.append(f"kunde inte skriva PipeWire-profil: {exc}")
+    elif existing_daw_pipewire_conf():
+        done.append(f"PipeWire DAW-profil finns redan ({existing_daw_pipewire_conf().name}) — hoppar över")
+
+    # 4. vm.swappiness.
+    try:
+        sw = int(Path("/proc/sys/vm/swappiness").read_text().strip())
+    except (OSError, ValueError):
+        sw = 60
+    if sw > 20 and can_root:
+        conf = Path("/etc/sysctl.d/99-reaper-suite.conf")
+        tmp = Path(tempfile.mkstemp()[1])
+        try:
+            tmp.write_text("vm.swappiness = 10\n")
+            if run(prefix + ["install", "-m", "0644", str(tmp), str(conf)]).returncode == 0:
+                run(prefix + ["sysctl", "-w", "vm.swappiness=10"])
+                done.append("satte vm.swappiness=10")
+            else:
+                failed.append("vm.swappiness (kräver root)")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    # 5. CPU governor: permanent on a desktop, on-demand on a laptop.
+    govs = cpu_governors_available()
+    if "performance" in govs:
+        if is_laptop():
+            if _install_reaper_governor_units(distro, prefix):
+                done.append("CPU-governor: performance medan REAPER körs (laptop-läge)")
+            else:
+                failed.append("CPU-governor-tjänst (kräver root / stöds ej här)")
+        else:
+            if _install_permanent_governor(distro, prefix):
+                done.append("CPU-governor: performance permanent (stationär)")
+            else:
+                failed.append("CPU-governor-tjänst (kräver root)")
+
+    return done, failed
+
+
+def _write_system_file(prefix: list[str], path: Path, content: str,
+                       mode: str = "0644") -> bool:
+    """Write a file under a system path, creating the directory if needed."""
+    tmp = Path(tempfile.mkstemp()[1])
+    try:
+        tmp.write_text(content)
+        # Ensure the parent directory exists (install does not create it).
+        run(prefix + ["mkdir", "-p", str(path.parent)])
+        return run(prefix + ["install", "-m", mode, str(tmp), str(path)]).returncode == 0
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _governor_apply_snippet() -> str:
+    return (
+        "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n"
+        "    [ -w \"$f\" ] && echo performance > \"$f\"\n"
+        "done\n"
+    )
+
+
+def _install_permanent_governor(distro: Distro, prefix: list[str]) -> bool:
+    snippet = _governor_apply_snippet()
+    if distro.uses_xbps:
+        # Void runs runit: a small service is the natural fit.
+        sv = Path("/etc/sv/reaper-governor")
+        content = f"#!/bin/sh\nexec 2>&1\n{snippet}exec chpst -b reaper-governor pause\n"
+        if not _write_system_file(prefix, sv / "run", content, mode="0755"):
+            return False
+        run(prefix + ["ln", "-sf", str(sv), "/var/service/reaper-governor"])
+        run(prefix + ["sv", "up", "reaper-governor"])
+        return True
+    # systemd
+    unit = (
+        "[Unit]\n"
+        "Description=Set CPU governor to performance for audio work\n"
+        "After=multi-user.target\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        f"ExecStart=/bin/sh -c '{snippet.strip().replace(chr(10), '; ')}'\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    if not _write_system_file(prefix, GOVERNOR_SERVICE_SYSTEMD, unit):
+        return False
+    run(prefix + ["systemctl", "daemon-reload"])
+    run(prefix + ["systemctl", "enable", "--now", "cpu-performance.service"])
+    return True
+
+
+def _install_reaper_governor_units(distro: Distro, prefix: list[str]) -> bool:
+    """On a laptop, only switch to performance while REAPER is running."""
+    snippet_on = _governor_apply_snippet()
+    snippet_off = (
+        "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n"
+        "    [ -w \"$f\" ] && echo powersave > \"$f\"\n"
+        "done\n"
+    )
+    if distro.uses_xbps:
+        # Void/runit: a supervised loop that watches for REAPER.
+        sv = Path("/etc/sv/reaper-governor")
+        run_script = (
+            "#!/bin/sh\n"
+            "exec 2>&1\n"
+            "while true; do\n"
+            "    if pgrep -x reaper >/dev/null; then\n"
+            f"{_indent(snippet_on, 8)}"
+            "        while pgrep -x reaper >/dev/null; do sleep 2; done\n"
+            f"{_indent(snippet_off, 8)}"
+            "    fi\n"
+            "    sleep 2\n"
+            "done\n"
+        )
+        if not _write_system_file(prefix, sv / "run", run_script, mode="0755"):
+            return False
+        run(prefix + ["ln", "-sf", str(sv), "/var/service/reaper-governor"])
+        # runsvdir only looks for new services at boot, so a fresh symlink is
+        # picked up on the next start. Try to start it now anyway; if that does
+        # not take, the caller tells the user to reboot.
+        run(prefix + ["sv", "up", "reaper-governor"])
+        return True
+
+    unit = (
+        "[Unit]\n"
+        "Description=Performance CPU governor while REAPER runs\n"
+        "PartOf=graphical-session.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        "ExecStart=/bin/sh -c 'while ! pgrep -x reaper >/dev/null; do sleep 1; done; "
+        f"{snippet_on.strip().replace(chr(10), '; ')}; "
+        "while pgrep -x reaper >/dev/null; do sleep 2; done; "
+        f"{snippet_off.strip().replace(chr(10), '; ')}'\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+    if not _write_system_file(prefix, REAPER_GOVERNOR_UNIT, unit):
+        return False
+    run(prefix + ["systemctl", "daemon-reload"])
+    run(prefix + ["systemctl", "enable", "--now", "reaper-performance.service"])
+    return True
+
+
+def _indent(text: str, spaces: int) -> str:
+    pad = " " * spaces
+    return "".join(pad + line + "\n" for line in text.rstrip().splitlines())
 
 
 # --------------------------------------------------------------------------
@@ -1675,3 +2163,432 @@ def mark_backed_up() -> None:
     state = load_state()
     state["last_backup"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     save_state(state)
+
+
+# --------------------------------------------------------------------------
+# Plugin catalog
+# --------------------------------------------------------------------------
+#
+# Each entry says where the plugin comes from. The installer prefers a distro
+# package and falls back to an official upstream release when there is one.
+# "packages" maps a distro id to a package name; "" means "not packaged there".
+# "release" describes an upstream asset when a distro has no package.
+
+@dataclass
+class Plugin:
+    key: str
+    name: str
+    summary: str
+    category: str
+    packages: dict = field(default_factory=dict)   # distro id -> package name
+    release_repo: str = ""                          # e.g. "surge-synthesizer/releases-xt"
+    release_asset: str = ""                         # e.g. "surge-xt-linux-x86_64-{ver}.tar.gz"
+    release_kind: str = "tar"                       # "tar" or "deb"
+    aur: str = ""                                   # AUR package where relevant
+    needs_7z: bool = False                          # release is a .7z archive
+
+
+PLUGIN_CATALOG: dict[str, Plugin] = {
+    "surge-xt": Plugin(
+        key="surge-xt",
+        name="Surge XT",
+        summary="Hybrid synth, the flagship free synth on Linux",
+        category="Instrument",
+        packages={"arch": "surge-xt", "debian": "", "void": ""},
+        release_repo="surge-synthesizer/releases-xt",
+        release_asset="surge-xt-linux-x86_64-{ver}.tar.gz",
+    ),
+    "vital": Plugin(
+        key="vital",
+        name="Vital",
+        summary="Spectral warping wavetable synth (manual download from vital.audio)",
+        category="Instrument",
+        packages={"arch": "", "debian": "", "void": ""},
+    ),
+    "cardinal": Plugin(
+        key="cardinal",
+        name="Cardinal",
+        summary="Modular synth and effects rack (VCV-style)",
+        category="Instrument",
+        packages={"arch": "cardinal", "debian": "", "void": ""},
+        release_repo="DISTRHO/Cardinal",
+        release_asset="Cardinal-linux-x86_64-{ver}.tar.gz",
+    ),
+    "dexed": Plugin(
+        key="dexed",
+        name="Dexed",
+        summary="Six-operator FM synth, a close DX7 emulation",
+        category="Instrument",
+        packages={"arch": "dexed", "debian": "dexed", "void": ""},
+        release_repo="asb2m10/dexed",
+        release_asset="Dexed-{ver}-lnx.zip",
+    ),
+    "helm": Plugin(
+        key="helm",
+        name="Helm",
+        summary="Polyphonic synth with a clear, hands-on interface",
+        category="Instrument",
+        packages={"arch": "helm", "debian": "helm", "void": ""},
+    ),
+    "lsp": Plugin(
+        key="lsp",
+        name="LSP Plugins",
+        summary="Large studio set: EQ, compressor, limiter, reverb and more",
+        category="Effects",
+        packages={"arch": "lsp-plugins", "debian": "lsp-plugins", "void": ""},
+        release_repo="lsp-plugins/lsp-plugins",
+        release_asset="lsp-plugins-{ver}-Linux-x86_64.7z",
+        needs_7z=True,
+    ),
+    "calf": Plugin(
+        key="calf",
+        name="Calf Studio Gear",
+        summary="Classic effect suite: vintage EQs, compressors, modulation",
+        category="Effects",
+        packages={"arch": "calf", "debian": "", "void": ""},
+    ),
+    "zam": Plugin(
+        key="zam",
+        name="ZamPlugins",
+        summary="Guitar and bass amp simulators, cabinet loading",
+        category="Effects",
+        packages={"arch": "zam-plugins", "debian": "zam-plugins", "void": ""},
+    ),
+    "x42": Plugin(
+        key="x42",
+        name="x42 Plugins",
+        summary="Drum machines (DrumGizmo), meters and utility effects",
+        category="Effects",
+        packages={"arch": "x42-plugins", "debian": "x42-plugins", "void": ""},
+    ),
+    "dragonfly": Plugin(
+        key="dragonfly",
+        name="Dragonfly Reverb",
+        summary="Reverb suite: room, hall, plate and early reflections",
+        category="Effects",
+        packages={"arch": "dragonfly-reverb", "debian": "dragonfly-reverb", "void": ""},
+    ),
+}
+
+# Order shown in menus and used by "all".
+PLUGIN_ORDER = ("surge-xt", "cardinal", "dexed", "helm", "lsp", "calf", "zam", "x42", "dragonfly")
+
+PLUGIN_INSTALLED_DIR = Path.home() / ".local" / "lib" / "vst3"
+PLUGIN_INSTALLED_LV2 = Path.home() / ".local" / "lib" / "lv2"
+
+
+def plugin_available(distro: Distro) -> dict[str, str]:
+    """For each catalog plugin, say how it would be installed on this machine.
+
+    Returns a mapping key -> "package" | "release" | "aur" | "" (unavailable).
+    """
+    methods: dict[str, str] = {}
+    for key in PLUGIN_ORDER:
+        p = PLUGIN_CATALOG[key]
+        pkg = p.packages.get(distro.id, "")
+        if pkg and package_available(distro, pkg):
+            methods[key] = "package"
+            continue
+        if distro.uses_pacman and p.aur and aur_available(p.aur):
+            methods[key] = "aur"
+            continue
+        if p.release_repo:
+            if p.needs_7z and not (have("7z") or have("7za") or have("7zr")):
+                methods[key] = ""
+                continue
+            methods[key] = "release"
+            continue
+        methods[key] = ""
+    return methods
+
+
+def plugin_installed(distro: Distro, key: str) -> bool:
+    p = PLUGIN_CATALOG.get(key)
+    if not p:
+        return False
+    pkg = p.packages.get(distro.id, "")
+    if pkg and package_installed(distro, pkg):
+        return True
+    # A tarball install drops a marker.
+    return (STATE_DIR / f"plugin-{key}.txt").exists()
+
+
+def installed_plugins(distro: Distro) -> list[str]:
+    return [k for k in PLUGIN_ORDER if plugin_installed(distro, k)]
+
+
+def latest_plugin_release(plugin: Plugin) -> tuple[str, str] | None:
+    """Return (version, download_url) for a plugin's upstream release."""
+    if not plugin.release_repo:
+        return None
+
+    def producer():
+        try:
+            data = http_get_json(f"{GITHUB_API}/repos/{plugin.release_repo}/releases/latest",
+                                 headers=github_headers())
+        except (NetworkError, ValueError, KeyError):
+            return None
+        tag = (data.get("tag_name") or "").lstrip("v")
+        if not tag or tag.lower() == "nightly":
+            return None
+        want = plugin.release_asset.format(ver=tag) if plugin.release_asset else ""
+        for asset in data.get("assets", []):
+            name = asset.get("name", "")
+            if want and name == want:
+                return {"version": tag, "url": asset.get("browser_download_url")}
+            # Fall back to any matching linux asset of a supported kind.
+            if not want and "linux" in name.lower() and name.endswith((".tar.gz", ".zip", ".7z", ".deb")):
+                return {"version": tag, "url": asset.get("browser_download_url")}
+        return None
+
+    data = cached(f"plugin_{plugin.key}", producer)
+    if not data:
+        return None
+    return data["version"], data["url"]
+
+
+def install_plugin_release(plugin: Plugin, version: str, url: str) -> None:
+    """Install a plugin from its upstream archive into ~/.local."""
+    with tempfile.TemporaryDirectory() as tmp:
+        blob = Path(tmp) / Path(url).name
+        download(url, blob)
+        name = blob.name.lower()
+        if name.endswith(".deb"):
+            _install_plugin_deb(blob)
+        elif name.endswith(".zip"):
+            _install_plugin_zip(blob, Path(tmp) / "x")
+        elif name.endswith(".7z"):
+            _install_plugin_7z(blob, Path(tmp) / "x")
+        else:
+            extract = Path(tmp) / "x"
+            extract.mkdir()
+            with _open_tar(blob) as tar:
+                _safe_extract(tar, extract)
+            _install_plugin_tree(extract)
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / f"plugin-{plugin.key}.txt").write_text(version)
+
+
+def _install_plugin_zip(blob: Path, dest: Path) -> None:
+    import zipfile
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(blob) as zf:
+        zf.extractall(dest)
+    _install_plugin_tree(dest)
+
+
+def _install_plugin_7z(blob: Path, dest: Path) -> None:
+    """Extract a .7z with the 7z binary, since Python cannot read 7-Zip."""
+    seven = have("7z") or have("7za") or have("7zr")
+    if not seven:
+        raise RuntimeError("this plugin ships as .7z; install the '7zip' package or use your distro package")
+    dest.mkdir(parents=True, exist_ok=True)
+    proc = run([seven, "x", "-y", f"-o{dest}", str(blob)])
+    if proc.returncode != 0:
+        raise RuntimeError(f"7z failed: {proc.stderr.strip()}")
+    _install_plugin_tree(dest)
+
+
+def _install_plugin_tree(root: Path) -> None:
+    """Copy VST3/LV2/CLAP payloads from an extracted archive into ~/.local."""
+    targets = {
+        ".vst3": Path.home() / ".local" / "lib" / "vst3",
+        ".lv2": Path.home() / ".local" / "lib" / "lv2",
+        ".clap": Path.home() / ".local" / "lib" / "clap",
+    }
+    for item in root.rglob("*"):
+        if item.suffix in targets:
+            dest_dir = targets[item.suffix]
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / item.name
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True) if dest.is_dir() else dest.unlink()
+            if item.is_dir():
+                shutil.copytree(item, dest, symlinks=True)
+            else:
+                shutil.copy2(item, dest)
+
+
+def _install_plugin_deb(deb: Path) -> None:
+    """Extract a .deb into ~/.local without dpkg, for user-scope installs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        if run(["ar", "x", str(deb)], capture=False).returncode != 0:
+            raise RuntimeError("ar is needed to unpack a .deb")
+        members = [p for p in root.iterdir() if p.name.startswith("data.tar")]
+        if not members:
+            raise RuntimeError("No data.tar in the .deb")
+        with _open_tar(members[0]) as tar:
+            _safe_extract(tar, root / "data")
+        _install_plugin_tree(root / "data")
+
+
+def windows_vst_status() -> dict:
+    """Report what Windows-VST support is present on this machine."""
+    wine = have("wine") or have("wine64")
+    yabridge_bin = _yabridge_bin_dir()
+    yabridgectl = _yabridgectl_path()
+    return {
+        "wine": wine or "",
+        "yabridge": str(yabridge_bin) if yabridge_bin else "",
+        "yabridgectl": str(yabridgectl) if yabridgectl else "",
+        "synced": bool(_windows_plugin_dirs()),
+    }
+
+
+# --------------------------------------------------------------------------
+# yabridge (Windows VST/VST3/CLAP support)
+# --------------------------------------------------------------------------
+
+YABRIDGE_GITHUB = "robbert-vdh/yabridge"
+YABRIDGE_SHARE = Path.home() / ".local" / "share" / "yabridge"
+YABRIDGE_BIN = Path.home() / ".local" / "bin"
+
+
+def _yabridge_bin_dir() -> Path | None:
+    """Where the yabridge binaries live, from a package or from our tarball."""
+    for cand in (YABRIDGE_SHARE, Path("/usr/lib/yabridge")):
+        if (cand / "yabridge-host.exe").exists():
+            return cand
+    return None
+
+
+def _yabridgectl_path() -> Path | None:
+    p = have("yabridgectl")
+    return Path(p) if p else None
+
+
+def latest_yabridge() -> tuple[str, str] | None:
+    def producer():
+        try:
+            data = http_get_json(f"{GITHUB_API}/repos/{YABRIDGE_GITHUB}/releases/latest",
+                                 headers=github_headers())
+        except (NetworkError, ValueError, KeyError):
+            return None
+        tag = data.get("tag_name") or ""
+        if not tag:
+            return None
+        for asset in data.get("assets", []):
+            if asset.get("name", "").endswith(".tar.gz"):
+                return {"version": tag, "url": asset.get("browser_download_url")}
+        return None
+
+    data = cached("yabridge_latest", producer)
+    if not data:
+        return None
+    return data["version"], data["url"]
+
+
+def install_yabridge_release(version: str, url: str) -> Path:
+    """Install the prebuilt yabridge tarball into ~/.local/share/yabridge.
+
+    The tarball ships yabridge, yabridgectl, the Wine host programs and the
+    plugin libraries, all prebuilt — nothing is compiled here.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        blob = Path(tmp) / "yabridge.tar.gz"
+        download(url, blob)
+        extract = Path(tmp) / "x"
+        extract.mkdir()
+        with _open_tar(blob) as tar:
+            _safe_extract(tar, extract)
+
+        src = extract / "yabridge"
+        if not src.exists():
+            candidates = [p for p in extract.iterdir() if p.is_dir()]
+            src = candidates[0] if candidates else extract
+
+        if YABRIDGE_SHARE.exists():
+            shutil.rmtree(YABRIDGE_SHARE)
+        shutil.copytree(src, YABRIDGE_SHARE)
+
+    # Put yabridgectl on PATH and make sure it finds the binaries next to it.
+    YABRIDGE_BIN.mkdir(parents=True, exist_ok=True)
+    ctl = YABRIDGE_SHARE / "yabridgectl"
+    link = YABRIDGE_BIN / "yabridgectl"
+    if ctl.exists():
+        try:
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            link.symlink_to(ctl)
+        except OSError:
+            pass
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / "yabridge-version.txt").write_text(version)
+    return YABRIDGE_SHARE
+
+
+def installed_yabridge_version(distro: Distro | None = None) -> str | None:
+    if distro is not None and distro.uses_pacman and package_installed(distro, "yabridge"):
+        return package_version(distro, "yabridge")
+    marker = STATE_DIR / "yabridge-version.txt"
+    if marker.exists() and _yabridge_bin_dir():
+        return _clean_version(marker.read_text(errors="replace"))
+    if _yabridge_bin_dir():
+        return "installed"
+    return None
+
+
+def _wine_prefix() -> Path:
+    return Path(os.environ.get("WINEPREFIX") or (Path.home() / ".wine"))
+
+
+def windows_plugin_dirs() -> list[Path]:
+    """The Windows plugin folders under the Wine prefix, if they exist."""
+    return _windows_plugin_dirs()
+
+
+def _windows_plugin_dirs() -> list[Path]:
+    prefix = _wine_prefix()
+    drive_c = prefix / "drive_c"
+    candidates = [
+        drive_c / "Program Files" / "Common Files" / "VST3",
+        drive_c / "Program Files" / "Common Files" / "VST2",
+        drive_c / "Program Files" / "Steinberg" / "VSTPlugins",
+        drive_c / "Program Files (x86)" / "Steinberg" / "VSTPlugins",
+        drive_c / "Program Files" / "VstPlugins",
+    ]
+    return [c for c in candidates if c.is_dir()]
+
+
+def yabridgectl_configure(*, verbose: bool = True) -> bool:
+    """Teach yabridgectl about the Wine plugin folders, then sync.
+
+    Any Windows plugin directories that exist are added, REAPER's own user VST
+    folder is added too, and `yabridgectl sync` writes the bridged .so files
+    REAPER then picks up.
+    """
+    ctl = _yabridgectl_path()
+    if not ctl:
+        return False
+
+    dirs = _windows_plugin_dirs()
+    # Also bridge anything the user dropped into REAPER's own VST folder.
+    reaper_vst = resource_dir() / "VST"
+    if reaper_vst.is_dir():
+        dirs.append(reaper_vst)
+
+    for d in dirs:
+        run([str(ctl), "add", str(d)])
+    if verbose:
+        pass
+    proc = run([str(ctl), "sync"])
+    return proc.returncode == 0
+
+
+def install_wine(distro: Distro, *, staging: bool = False, noninteractive: bool = False) -> bool:
+    """Install Wine through the package manager where possible."""
+    packages: list[str] = []
+    if distro.uses_pacman:
+        packages = ["wine-staging" if staging else "wine"]
+    elif distro.uses_apt:
+        packages = ["wine64", "wine32:i386"] if not staging else ["wine64"]
+    elif distro.uses_xbps:
+        packages = ["wine"]
+    else:
+        return False
+    if not package_available(distro, packages[0]):
+        return False
+    return install_packages(distro, packages, noninteractive=noninteractive)
