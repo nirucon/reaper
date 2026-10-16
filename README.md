@@ -72,6 +72,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --plugins-list` | Show plugin availability and status |
 | `reaper-suite --windows-vst` | Set up Wine + yabridge for Windows plugins |
 | `reaper-suite --windows-vst-status` | Report the Windows-plugin setup |
+| `reaper-suite --theme noir` | Build and install the Niru Noir theme |
+| `reaper-suite --themes` | List the themes installed in REAPER |
 | `reaper-suite --audio` | Diagnose the audio environment |
 | `reaper-suite --audio-optimize` | Apply the safe audio optimisations |
 | `reaper-suite --setup` | Full guided setup: everything above, step by step |
@@ -286,6 +288,30 @@ reaper-suite --backup --backup-sections settings,scripts
 reaper-suite --backup-theme                        # active theme only
 reaper-suite --list-backups                        # grouped per machine
 ```
+
+## Themes (Niru Noir)
+
+A dark, stripped-down theme that stays readable — near-black, one restrained
+accent, and text contrast that is measured rather than eyeballed. Two variants
+share one palette:
+
+| Variant | Built on | Best for |
+| --- | --- | --- |
+| `noir` | the Reapertips theme | the sharper, HiDPI version |
+| `noir-default` | REAPER's stock Default 7.0 | no extra theme needed |
+| `auto` | Reapertips if present, else Default | the safe default |
+
+```sh
+reaper-suite --theme auto           # pick the base automatically
+reaper-suite --theme noir           # build on Reapertips
+reaper-suite --theme noir-default   # build on the stock theme
+reaper-suite --themes               # list what is installed
+```
+
+The generator lives in [nirureaper-noir](https://github.com/nirucon/nirureaper-noir)
+and is fetched at build time. It reads a theme you already have and writes a new
+one; no theme artwork is redistributed. You are offered the switch to it at the
+end, and it is captured by `--backup` like any other theme.
 
 ## Auto-update
 

@@ -580,25 +580,30 @@ def action_restore_cli(archive_arg: str, sections_arg: str | None) -> int:
 # --------------------------------------------------------------------------
 
 def action_theme_menu(distro: core.Distro) -> int:
-    """The theme sub-menu: build Niru Noir, or switch to it."""
+    """The theme sub-menu: build either Niru Noir variant, or switch to one."""
     while True:
         themes = core.list_installed_themes()
         active = core.active_theme()
-        noir = core.installed_noir()
+        installed = core.noir_variants_installed()
 
         rows = [
             ("Installed themes", str(len(themes)), "info"),
             ("Active theme", active[0] if active else "none", "ok" if active else "warn"),
-            ("Niru Noir", "installed" if noir else "not built",
-             "ok" if noir else "info"),
+            ("Reapertips available", "yes" if core.have_reapertips_theme() else "no",
+             "ok" if core.have_reapertips_theme() else "info"),
+            ("Niru Noir",
+             "installed" if installed["noir"] else "not built",
+             "ok" if installed["noir"] else "info"),
+            ("Niru Noir Default",
+             "installed" if installed["noir-default"] else "not built",
+             "ok" if installed["noir-default"] else "info"),
         ]
-        for t in themes[:8]:
-            mark = "  (active)" if active and active[1] == t else ""
-            rows.append(("", t.name + mark, "info"))
 
         options = [
-            ("Build and install Niru Noir", "build"),
-            ("Switch to Niru Noir", "activate"),
+            ("Build Niru Noir (Reapertips base)", "build-noir"),
+            ("Build Niru Noir Default (stock base)", "build-default"),
+            ("Switch to Niru Noir", "use-noir"),
+            ("Switch to Niru Noir Default", "use-default"),
             ("Back", "back"),
         ]
         choice = tui.status_screen(
@@ -611,13 +616,17 @@ def action_theme_menu(distro: core.Distro) -> int:
 
         if act == "back":
             return 0
-        if act == "build":
+        elif act == "build-noir":
             action_theme(distro, name="noir")
-        elif act == "activate":
-            if noir and core.apply_theme(noir):
-                tui.ok(f"Active theme set to {noir.name}. Restart REAPER.")
+        elif act == "build-default":
+            action_theme(distro, name="noir-default")
+        elif act in ("use-noir", "use-default"):
+            variant = "noir" if act == "use-noir" else "noir-default"
+            theme = core.installed_noir(variant)
+            if theme and core.apply_theme(theme):
+                tui.ok(f"Active theme set to {theme.name}. Restart REAPER.")
             else:
-                tui.warn("Niru Noir is not installed yet - build it first.")
+                tui.warn("That variant is not installed yet - build it first.")
         tui.pause()
 
 
@@ -639,15 +648,16 @@ def action_themes(distro: core.Distro) -> int:
     return 0
 
 
-def action_theme(distro: core.Distro, *, name: str, base: Path | None = None) -> int:
-    """Build and install a theme from source.
+def action_theme(distro: core.Distro, *, name: str) -> int:
+    """Build and install a Niru Noir variant.
 
-    Only 'noir' is wired up today: it fetches the Niru Noir generator from its
-    repository, builds the theme on top of the Reapertips theme (or Default 7.0
-    when Reapertips is absent), and drops it into REAPER's ColorThemes folder.
+    'noir' builds on the Reapertips theme, 'noir-default' on REAPER's stock
+    Default 7 theme, and 'auto' picks Reapertips when it is installed and falls
+    back to Default otherwise.
     """
-    if name.lower() not in ("noir", "niru-noir", "niru noir"):
-        tui.warn(f"Unknown theme '{name}'. Available: noir")
+    variant = name.lower().replace("niru-noir", "noir").replace("niru noir", "noir")
+    if variant not in ("noir", "noir-default", "auto"):
+        tui.warn(f"Unknown theme '{name}'. Available: noir, noir-default, auto")
         return 2
 
     if not core.list_installed_themes():
@@ -655,15 +665,19 @@ def action_theme(distro: core.Distro, *, name: str, base: Path | None = None) ->
         tui.dim("Import a theme into REAPER first (Options - Themes), then retry.")
         return 1
 
-    base_theme = base
-    if base_theme is None:
-        for t in core.list_installed_themes():
-            if "reapertips" in t.name.lower():
-                base_theme = t
-                break
-    tui.info(f"Building Niru Noir on {base_theme.name if base_theme else 'Default 7.0'}...")
+    # Explain which base will be used, so "auto" is never a surprise.
+    if variant == "auto":
+        if core.have_reapertips_theme():
+            tui.info("Building Niru Noir on the Reapertips theme (auto).")
+        else:
+            tui.info("Reapertips not found; building Niru Noir Default (auto).")
+    elif variant == "noir-default":
+        tui.info("Building Niru Noir Default on REAPER's stock Default 7 theme.")
+    else:
+        tui.info("Building Niru Noir on the Reapertips theme.")
+
     try:
-        dest = core.install_noir_theme(base=base_theme)
+        dest = core.install_noir_theme(variant=variant)
     except Exception as exc:  # noqa: BLE001
         tui.warn(f"Theme build failed: {exc}")
         return 1
@@ -1373,7 +1387,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--restore-sections", metavar="LIST",
                    help="sections for --restore")
     p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
-                   help="build and install a theme (currently: noir)")
+                   help="build and install a theme: noir, noir-default, or auto")
     p.add_argument("--themes", action="store_true",
                    help="list the themes installed in REAPER")
     p.add_argument("--plugins", metavar="LIST", nargs="?", const="all",
