@@ -77,10 +77,17 @@ The distro decides the method:
 | Debian / Ubuntu | official tarball | official tarball | Codeberg release |
 | Void Linux | official tarball | official tarball | Codeberg release |
 
-Tarball installs are **portable**: REAPER, its extensions, its configuration and
-the licence all live together under the prefix, so nothing is scattered into
-`/opt` and no root is needed. The previous install is kept as a `.bak` during
-the swap, so a failed update does not leave you without a working REAPER.
+Fresh tarball installs are **portable**: REAPER, its extensions, its
+configuration and the licence all live together under the prefix
+(`~/.local/opt/reaper`), so nothing is scattered into `/opt` and no root is
+needed. The previous tree is kept as a `.bak` during the swap, so a failed
+update does not leave you without a working REAPER.
+
+If a system install already exists — for example `/opt/REAPER`, created by
+Cockos' own `install-reaper.sh` — the script **updates it in place** with `sudo`
+rather than creating a second copy. Cockos installs like that keep their
+configuration in `~/.config/REAPER`, and SWS, ReaPack and the licence go there
+too. Pass `--prefix` to override the choice.
 
 Version detection:
 
@@ -175,7 +182,9 @@ which is where REAPER actually comes from there.
 
 - Python 3.10 or newer. Standard library only — nothing to `pip install`.
 - No `curl` or `wget`; downloads use Python's own HTTP client.
-- `sudo` or `doas` only when a package manager needs it; tarball installs do not.
+- `sudo` or `doas` only when a package manager needs it, or when updating an
+  existing system-wide install. Plain per-user tarball installs need neither.
+  Set `SUDO_ASKPASS` for unattended runs where sudo would otherwise prompt.
 
 ## Notes on audio setup
 
@@ -202,6 +211,7 @@ rm -rf ~/.local/share/reaper-suite ~/.local/bin/reaper-suite \
 
 A tarball install is removed with `rm -rf ~/.local/opt/reaper`. A package
 install is removed with your package manager (`pacman -Rns reaper sws reapack`).
+Backups are yours to keep or remove from `~/Nextcloud/Backup/`.
 
 ## Licence
 
