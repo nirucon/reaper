@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -626,7 +627,7 @@ def find_reaper_install() -> Path | None:
     """
     # A binary on PATH that is a symlink points at the real install.
     exe = have("reaper")
-    if exe:
+    if exe and Path(exe).is_symlink():
         try:
             real = Path(exe).resolve()
             if real.name == "reaper" and real.exists():
@@ -1248,13 +1249,17 @@ def write_desktop_entry(distro: Distro, *, prefix: Path | None = None,
     target = DESKTOP_DIR / "reaper.desktop"
     icon = install_icon(distro, prefix=prefix)
     icon_line = f"Icon={icon}\n" if icon else "Icon=reaper\n"
+    # Debian keeps PipeWire's JACK libraries separate from system libjack.
+    # The per-application wrapper selects them without changing other apps.
+    jack_wrapper = have("pw-jack")
+    command = f"{jack_wrapper} {reaper_bin}" if jack_wrapper else str(reaper_bin)
     content = (
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=REAPER\n"
         "GenericName=Digital Audio Workstation\n"
         "Comment=Audio production without limits\n"
-        f"Exec={reaper_bin} %f\n"
+        f"Exec={command} %f\n"
         f"{icon_line}"
         "Terminal=false\n"
         "Categories=AudioVideo;Audio;AudioVideoEditing;\n"
@@ -1275,6 +1280,7 @@ def install_icon(distro: Distro, *, prefix: Path | None = None) -> str | None:
     prefix = prefix or DEFAULT_PREFIX
     candidates = [
         prefix / "Resources" / "reaper.png",
+        prefix / "Resources" / "main.png",
         Path("/usr/lib/REAPER/Resources/reaper.png"),
         Path("/usr/share/pixmaps/reaper.png"),
     ]
@@ -1295,7 +1301,7 @@ def install_icon(distro: Distro, *, prefix: Path | None = None) -> str | None:
 
 
 def ensure_path_shim(prefix: Path | None = None) -> Path | None:
-    """Symlink the tarball binary into ~/.local/bin so `reaper` is on PATH."""
+    """Make a per-user launcher, using PipeWire's JACK wrapper when available."""
     prefix = prefix or DEFAULT_PREFIX
     binary = prefix / "reaper"
     if not binary.exists():
@@ -1304,9 +1310,22 @@ def ensure_path_shim(prefix: Path | None = None) -> Path | None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     link = bin_dir / "reaper"
     try:
-        if link.is_symlink() or link.exists():
+        if link.is_symlink():
+            if link.resolve() != binary.resolve():
+                return None
             link.unlink()
-        link.symlink_to(binary)
+        elif link.exists():
+            if not link.is_file() or "# reaper-suite launcher" not in link.read_text(errors="replace"):
+                return None
+        wrapper = have("pw-jack")
+        if wrapper:
+            link.write_text("#!/bin/sh\n# reaper-suite launcher\nexec " + shlex.quote(wrapper) + " "
+                            + shlex.quote(str(binary)) + ' "$@"\n')
+            link.chmod(0o755)
+        else:
+            if link.exists():
+                link.unlink()
+            link.symlink_to(binary)
     except OSError:
         return None
     return link

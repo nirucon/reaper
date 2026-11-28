@@ -26,6 +26,7 @@ fi
 mkdir -p "${BIN_DIR}" "${SHARE_DIR}" "${APPLICATIONS}"
 
 install -m 0644 "${SOURCE_DIR}/scripts/reaperlib.py" "${SHARE_DIR}/reaperlib.py"
+install -m 0644 "${SOURCE_DIR}/scripts/reaperprofiles.py" "${SHARE_DIR}/reaperprofiles.py"
 install -m 0644 "${SOURCE_DIR}/scripts/reapertui.py" "${SHARE_DIR}/reapertui.py"
 install -m 0755 "${SOURCE_DIR}/scripts/reaper-suite.py" "${SHARE_DIR}/reaper-suite.py"
 

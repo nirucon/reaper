@@ -67,6 +67,10 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --backup` | Back up the REAPER configuration and themes |
 | `reaper-suite --list-backups` | List available backups |
 | `reaper-suite --restore latest` | Restore a backup (or a specific archive path) |
+| `reaper-suite --shared-save FILE` | Save shared UI and workflow settings |
+| `reaper-suite --machine-save FILE` | Save this computer's audio and MIDI profile |
+| `reaper-suite --profile-preview FILE` | Preview a profile without changing REAPER |
+| `reaper-suite --profile-apply FILE` | Preview and apply a profile with a rollback copy |
 | `reaper-suite --plugins` | Install the plugin collection |
 | `reaper-suite --plugins surge-xt,lsp` | Install named plugins only |
 | `reaper-suite --plugins-list` | Show plugin availability and status |
@@ -137,6 +141,32 @@ mkdir -p ~/.config/reaper-suite
 cp /path/to/reaper-license.txt ~/.config/reaper-suite/
 reaper-suite --license
 ```
+
+## Shared setup and machine profiles
+
+Close REAPER before saving or applying profiles. A shared profile contains the
+selected theme, shortcuts, menus, mouse settings, selected layout/workflow and
+home-relative project paths. It never transfers audio-device settings. A machine
+profile contains audio and MIDI device settings and channel aliases. It can only
+be applied on the computer whose hostname matches the source. Neither profile
+installs plugins, restores projects, or transfers arbitrary scripts and templates.
+
+For example, use the synced folder of your choice:
+
+```sh
+reaper-suite --shared-save ~/Nextcloud/Backup/REAPER-shared/setup.json
+reaper-suite --machine-save ~/Nextcloud/Backup/othala/audio.json
+reaper-suite --profile-preview ~/Nextcloud/Backup/REAPER-shared/setup.json
+reaper-suite --profile-apply ~/Nextcloud/Backup/REAPER-shared/setup.json
+```
+
+Saving refuses to overwrite an existing profile. Applying asks for confirmation;
+automation may use `--yes` after reviewing `--profile-preview`. Each apply makes
+a private rollback copy under `~/.local/state/reaper-suite/profile-rollbacks/`.
+Missing keys are left untouched and an unavailable sound device is not replaced
+with a different device. Audio profiles include REAPER's device selection and
+MIDI mappings, not external PipeWire configuration, plugin state or project
+routing. Keep the existing full backups for disaster recovery.
 
 ## Plugins
 

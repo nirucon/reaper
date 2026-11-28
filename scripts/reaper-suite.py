@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import reaperlib as core  # noqa: E402
+import reaperprofiles as profiles  # noqa: E402
 import reapertui as tui  # noqa: E402
 
 VERSION = "1.0.0"
@@ -33,7 +34,7 @@ VERSION = "1.0.0"
 # self-update only ever fetches code you control.
 SELF_REPO = os.environ.get("REAPER_SUITE_REPO") or "nirucon/reaper"
 SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
-SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reapertui.py")
+SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py", "scripts/reapertui.py")
 
 TOOLS = ("reaper", "sws", "reapack")
 
@@ -411,6 +412,7 @@ def action_backup_menu() -> int:
             ("Back up the active theme only", "theme"),
             ("List all backups", "list"),
             ("Restore from a backup", "restore"),
+            ("Shared and machine profiles", "profiles"),
             ("Back", "back"),
         ]
         choice = tui.status_screen(
@@ -439,7 +441,69 @@ def action_backup_menu() -> int:
             action_list_backups()
         elif act == "restore":
             action_restore()
+        elif act == "profiles":
+            action_profiles_menu()
         tui.pause()
+
+
+def _print_profile_plan(plan: dict) -> None:
+    tui.header("REAPER profile preview")
+    tui.kv("Kind", plan["kind"])
+    tui.kv("Source machine", plan["host"])
+    tui.kv("This machine", plan["current_host"])
+    for key, values in sorted(plan["settings"].items()):
+        print(f"  {key}: {values['before']!r} -> {values['after']!r}")
+    for name in plan["files"]:
+        print(f"  file: {name}")
+    for name in plan["sections"]:
+        print(f"  audio channel aliases: [{name}]")
+    if not plan["settings"] and not plan["files"] and not plan["sections"]:
+        tui.info("No changes.")
+
+
+def action_profile_save(kind: str, destination: str) -> int:
+    try:
+        path = profiles.save_profile(kind, Path(destination))
+    except (OSError, ValueError, RuntimeError) as exc:
+        tui.warn(str(exc)); return 1
+    tui.ok(f"{kind.capitalize()} profile saved: {path}")
+    return 0
+
+
+def action_profile_apply(path: str, *, yes: bool = False) -> int:
+    try:
+        plan = profiles.preview_profile(Path(path))
+        _print_profile_plan(plan)
+        if plan["kind"] == "machine" and plan["host"] != plan["current_host"]:
+            raise ValueError("Machine profile belongs to another computer")
+        if not yes:
+            if not sys.stdin.isatty() or not tui.confirm("Apply these changes?", default=False):
+                tui.info("Not applied. Use --yes after reviewing the preview.")
+                return 1
+        _, backup = profiles.apply_profile(Path(path))
+        tui.ok("Profile applied. Restart REAPER.")
+        if backup:
+            tui.dim(f"Rollback copy: {backup}")
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        tui.warn(str(exc)); return 1
+
+
+def action_profiles_menu() -> int:
+    """Simple explicit path-based profile operations, with preview before apply."""
+    options = [("Save shared profile", "shared"), ("Save this machine's audio profile", "machine"),
+               ("Preview/apply a profile", "apply"), ("Back", "back")]
+    choice = tui.status_screen([], title="Shared and machine profiles",
+                               subtitle="REAPER must be closed when saving or applying",
+                               actions=[x[0] for x in options])
+    if choice is None or options[choice][1] == "back":
+        return 0
+    kind = options[choice][1]
+    print("Profile file path (empty cancels): ", end="", flush=True)
+    path = input().strip()
+    if not path:
+        return 0
+    return action_profile_apply(path) if kind == "apply" else action_profile_save(kind, path)
 
 
 def _backup_label(b: dict) -> str:
@@ -980,7 +1044,7 @@ def action_self_update() -> int:
     """
     here = Path(__file__).resolve().parent
     updated = 0
-    checked = 0
+    pending = {}
 
     for rel in SELF_FILES:
         name = Path(rel).name
@@ -992,13 +1056,18 @@ def action_self_update() -> int:
             blob = core.http_get(url, headers=headers)
         except core.NetworkError as exc:
             tui.warn(f"Self-update: {name}: {exc}")
-            continue
+            tui.warn("No files were changed because the update is incomplete.")
+            return 1
 
-        checked += 1
-        # Never overwrite a good file with an empty or truncated download.
+        # Fetch the complete set before changing any installed module.
         if len(blob) < 64:
-            tui.warn(f"Self-update: {name} came back too small ({len(blob)} bytes); skipped.")
-            continue
+            tui.warn(f"Self-update: {name} came back too small ({len(blob)} bytes).")
+            tui.warn("No files were changed because the update is incomplete.")
+            return 1
+        pending[dest] = blob
+
+    for dest, blob in pending.items():
+        name = dest.name
         if dest.exists() and dest.read_bytes() == blob:
             continue
         dest.write_bytes(blob)
@@ -1007,7 +1076,7 @@ def action_self_update() -> int:
 
     if updated:
         tui.ok(f"Updated {updated} file(s). Restart reaper-suite to use them.")
-    elif checked:
+    elif pending:
         tui.info("Already up to date.")
     else:
         tui.warn("Self-update could not reach the repository.")
@@ -1405,6 +1474,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="restore a backup archive (or 'latest')")
     p.add_argument("--restore-sections", metavar="LIST",
                    help="sections for --restore")
+    p.add_argument("--shared-save", metavar="FILE", help="save portable UI/workflow settings")
+    p.add_argument("--machine-save", metavar="FILE", help="save this machine's audio/MIDI settings")
+    p.add_argument("--profile-preview", metavar="FILE", help="show profile changes without applying")
+    p.add_argument("--profile-apply", metavar="FILE", help="apply a reviewed profile, with rollback copy")
+    p.add_argument("--yes", action="store_true", help="apply a profile non-interactively")
     p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
                    help="build and install a theme: noir, noir-default, or auto")
     p.add_argument("--themes", action="store_true",
@@ -1432,6 +1506,19 @@ def main(argv: list[str] | None = None) -> int:
     tui.setup_colour()
     distro = core.detect_distro()
     prefix = Path(args.prefix).expanduser() if args.prefix else None
+
+    if args.shared_save:
+        return action_profile_save("shared", args.shared_save)
+    if args.machine_save:
+        return action_profile_save("machine", args.machine_save)
+    if args.profile_preview:
+        try:
+            _print_profile_plan(profiles.preview_profile(Path(args.profile_preview)))
+            return 0
+        except (OSError, ValueError, RuntimeError) as exc:
+            tui.warn(str(exc)); return 1
+    if args.profile_apply:
+        return action_profile_apply(args.profile_apply, yes=args.yes)
 
     if args.clear_cache:
         core.cache_clear()
