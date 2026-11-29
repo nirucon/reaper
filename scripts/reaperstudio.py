@@ -26,7 +26,7 @@ from pathlib import Path
 
 import reaperlib as core
 
-DEFAULTS_VERSION = 1
+DEFAULTS_VERSION = 2
 STATE_FILE = "studio-defaults.json"
 
 # Exit codes of `--defaults --yes`, for NIRUX: 0 applied (or nothing left),
@@ -82,8 +82,23 @@ SWS_AUTOCOLOR_FILE = "sws-autocoloricon.ini"
 # --------------------------------------------------------------------------
 # Small ini editor: changes one key and leaves every other byte alone
 # --------------------------------------------------------------------------
+#
+# REAPER reads its ini files through SWELL's GetPrivateProfileString, which
+# matches section and key names without regard to case. The portable Linux
+# tarball writes the main section as [reaper], packages as [REAPER]; both are
+# the same section. reaper-suite 1.2.0 matched "[REAPER]" exactly, missed a
+# lowercase [reaper] and appended a second main section, and REAPER then
+# saved a reaper.ini without the user's settings. So: names match without
+# case, a section is never created, and every write goes through
+# verify_ini_edit() first.
 
 _SECTION_RE = re.compile(r"^\s*\[([^\]]*)\]\s*$")
+
+MAIN_SECTION = "REAPER"
+
+
+class IniError(Exception):
+    """An ini file we will not edit (or an edit we refuse to write)."""
 
 
 def _lines(text: str) -> list[str]:
@@ -94,20 +109,39 @@ def _newline(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def _section_span(lines: list[str], section: str) -> tuple[int, int] | None:
-    """(index of the header, index after the section's last line)."""
+def _same(a: str, b: str) -> bool:
+    return a.strip().lower() == b.strip().lower()
+
+
+def _section_spans(lines: list[str], section: str) -> list[tuple[int, int]]:
+    """Every (header index, index after the last line) of `section`, any case."""
+    spans: list[tuple[int, int]] = []
     start = None
     for i, line in enumerate(lines):
         m = _SECTION_RE.match(line)
         if not m:
             continue
         if start is not None:
-            return start, i
-        if m.group(1) == section:
+            spans.append((start, i))
+            start = None
+        if _same(m.group(1), section):
             start = i
-    if start is None:
-        return None
-    return start, len(lines)
+    if start is not None:
+        spans.append((start, len(lines)))
+    return spans
+
+
+def _section_span(lines: list[str], section: str) -> tuple[int, int] | None:
+    """The one span of `section`. None when it is missing; IniError when the
+    file has it more than once (REAPER would use only one of them)."""
+    spans = _section_spans(lines, section)
+    if len(spans) > 1:
+        raise IniError(f"the section [{section}] is in the file {len(spans)} times")
+    return spans[0] if spans else None
+
+
+def has_section(text: str, section: str) -> bool:
+    return _section_span(_lines(text), section) is not None
 
 
 def ini_get(text: str, section: str, key: str) -> str | None:
@@ -117,30 +151,27 @@ def ini_get(text: str, section: str, key: str) -> str | None:
         return None
     for line in lines[span[0] + 1:span[1]]:
         k, sep, v = line.partition("=")
-        if sep and k.strip() == key:
+        if sep and _same(k, key):
             return v.rstrip("\r\n")
     return None
 
 
 def ini_set(text: str, section: str, key: str, value: str) -> str:
-    """Set one key. A missing key goes at the end of its section, a missing
-    section at the end of the file."""
+    """Set one key in an existing section. A missing key goes after the last
+    non-blank line of its section. A missing section is an IniError: we never
+    create one."""
     nl = _newline(text)
     lines = _lines(text)
     span = _section_span(lines, section)
     if span is None:
-        if lines and not lines[-1].endswith(("\n", "\r")):
-            lines[-1] += nl
-        lines += [f"[{section}]{nl}", f"{key}={value}{nl}"]
-        return "".join(lines)
+        raise IniError(f"no [{section}] section")
     start, end = span
     for i in range(start + 1, end):
         k, sep, _ = lines[i].partition("=")
-        if sep and k.strip() == key:
+        if sep and _same(k, key):
             ending = lines[i][len(lines[i].rstrip("\r\n")):] or nl
             lines[i] = f"{k}={value}{ending}"
             return "".join(lines)
-    # Insert after the last non-blank line of the section.
     pos = end
     while pos > start + 1 and not lines[pos - 1].strip():
         pos -= 1
@@ -148,6 +179,68 @@ def ini_set(text: str, section: str, key: str, value: str) -> str:
         lines[pos - 1] += nl
     lines.insert(pos, f"{key}={value}{nl}")
     return "".join(lines)
+
+
+def parse_ini(text: str) -> list[tuple[str | None, list[str]]]:
+    """[(section name or None for lines before the first header, its
+    non-blank lines)], in file order."""
+    out: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in _lines(text):
+        m = _SECTION_RE.match(line)
+        if m:
+            out.append((m.group(1), []))
+        elif line.strip():
+            out[-1][1].append(line.rstrip("\r\n"))
+    return out
+
+
+def verify_ini_edit(old: str, new: str, allowed: dict[str, set[str]]) -> list[str]:
+    """What is wrong with replacing `old` by `new`; empty means safe.
+
+    `allowed` maps a section to the keys we mean to change or add in it
+    (names without case). The rules:
+      * the same sections, in the same number (no section added or lost);
+      * no section twice, no key twice within a section;
+      * every non-blank line of the old file still in its section, except
+        lines of the allowed keys;
+      * nothing new except the allowed keys."""
+    problems: list[str] = []
+    allow = {sec.lower(): {k.lower() for k in keys} for sec, keys in allowed.items()}
+    o, n = parse_ini(old), parse_ini(new)
+    if len(o) != len(n):
+        problems.append(f"{len(o) - 1} sections before, {len(n) - 1} after")
+    seen: set[str] = set()
+    for name, body in n:
+        label = "(top)" if name is None else name.lower()
+        if label in seen:
+            problems.append(f"section [{name}] twice")
+        seen.add(label)
+        keys = [line.partition("=")[0].strip().lower() for line in body if "=" in line]
+        dups = sorted({k for k in keys if keys.count(k) > 1})
+        if dups:
+            problems.append(f"[{name}]: key twice: {', '.join(dups)}")
+    new_by = {("(top)" if name is None else name.lower()): body for name, body in n}
+    old_names = {("(top)" if name is None else name.lower()) for name, _ in o}
+    for name, body in o:
+        label = "(top)" if name is None else name.lower()
+        if label not in new_by:
+            problems.append(f"section [{name}] lost")
+            continue
+        mine = allow.get(label, set())
+        have = set(new_by[label])
+        lost = [line for line in body
+                if line not in have and line.partition("=")[0].strip().lower() not in mine]
+        if lost:
+            problems.append(f"[{name}]: {len(lost)} line(s) lost or changed, first: {lost[0]!r}")
+        old_lines = set(body)
+        added = [line for line in new_by[label]
+                 if line not in old_lines and line.partition("=")[0].strip().lower() not in mine]
+        if added:
+            problems.append(f"[{name}]: unexpected line(s), first: {added[0]!r}")
+    for label in new_by:
+        if label not in old_names:
+            problems.append(f"new section [{label}]")
+    return problems
 
 
 def _int(value: str | None) -> int | None:
@@ -178,6 +271,23 @@ def reccfg_is_wav24(value: str | None) -> bool:
     return v.startswith(WAV_MAGIC.upper()) and len(v) >= 10 and v[8:10] == "18"
 
 
+PROJECTS_DIR = "~/Music/Reaper-projects"
+PROJECT_SUBDIRS = ("_Peaks", "_Unsaved")
+
+
+def expand(value: str) -> str:
+    """~ at the start of a value means the home directory of whoever runs
+    reaper-suite, expanded when the defaults are applied (REAPER itself does
+    not expand ~ in reaper.ini)."""
+    if value == "~" or value.startswith("~/"):
+        return str(Path.home()) + value[1:]
+    return value
+
+
+def projects_root() -> Path:
+    return Path(expand(PROJECTS_DIR))
+
+
 @dataclass(frozen=True)
 class Setting:
     key: str
@@ -186,64 +296,124 @@ class Setting:
     set_bits: int = 0
     clear_bits: int = 0
     value: str | None = None
-    # REAPER's value when the key is absent (REAPER only writes non-defaults).
+    # REAPER's value when the key is absent (REAPER leaves out many keys that
+    # have their default value). Measured in REAPER 7.86.
     absent: int | str | None = None
     kind: str = "bits"  # bits | value | reccfg
 
+    def target(self) -> str | None:
+        return None if self.value is None else expand(self.value)
+
     def wanted(self, current: str | None) -> str | None:
-        """The new value, or None when the key already says what we want."""
+        """The new value, or None when the key already says what we want.
+
+        The rules, per kind:
+          * value: the owner's approved value. It is written when the
+            current value differs, whatever the user had before (this runs
+            once per defaults version, so a later change of the user's
+            stays). An absent key counts as `absent`, REAPER's own default;
+            when that already equals the wanted value, nothing is written.
+          * bits: only set_bits and clear_bits change, every other bit
+            stays. An absent key counts as `absent`; `absent=None` is only
+            allowed for a key whose absence means 0 and that we only clear.
+          * reccfg: any WAV 24-bit format stays as it is (its options too);
+            anything else becomes plain WAV 24-bit. Absent is WAV 24-bit."""
         if self.kind == "reccfg":
-            # Absent means REAPER's own default, which is WAV 24-bit.
             if current is None or reccfg_is_wav24(current):
                 return None
             return WAV24_RECCFG
         if self.kind == "value":
+            want = self.target()
             have = current if current is not None else self.absent
             have = None if have is None else str(have)
-            return None if have == self.value else self.value
+            return None if have == want else want
         cur = _int(current)
         if cur is None:
             if self.absent is None:
-                return None   # absent means off for this key: nothing to clear
+                if self.set_bits:
+                    raise ValueError(f"{self.key}: a bit setting that sets bits needs absent")
+                return None   # absent means 0: nothing to clear
             cur = int(self.absent)
         new = (cur | self.set_bits) & ~self.clear_bits
         return None if new == cur else str(new)
 
+    def keys(self) -> set[str]:
+        """The reaper.ini keys this setting may write."""
+        return {self.key, "reccfg_sz"} if self.kind == "reccfg" else {self.key}
 
-# Defaults version 1 (reaper-suite 1.2.0). Bits as measured in REAPER 7.86:
+
+# Defaults version 2 (reaper-suite 1.3.0). Version 1 (1.2.0) could break
+# reaper.ini (see the ini editor above), so every setting is `since=2`: each
+# configuration gets the full set once, including those that had version 1.
+#
+# Measured in an isolated REAPER 7.86 (portable, fresh reaper.ini, fake HOME)
+# by changing each preference in its own dialog and diffing reaper.ini, then
+# checked by behaviour (see the README):
 #   loopnewitems: 2 MIDI items, 4 imported items, 8 recorded items, 16 the
 #     auto-punch loopable section, 32 glued items NOT looped; absent = 14.
-#   saveopts: 1 keep .rpp-bak, 16 timestamped (with 1), 4 auto-save to a
-#     timestamped file in the project directory (AutoSaves/); absent = 12977.
+#   saveopts: 1 keep a .rpp-bak, 16 timestamped (with 1), 4096 timestamped
+#     backups into the Backups project subdirectory, 4 auto-save to a
+#     timestamped file in the project directory, 8192 that into AutoSaves/
+#     (REAPER creates an empty AutoSaves/ while 8192 is set), 8 auto-save to
+#     the additional directory `autosavedir`, 2 auto-save to the project file,
+#     16384 auto-save unsaved projects; absent = 12977 (1|16|4096|...).
+#   autosavedir: a relative path is relative to the project directory, so
+#     "Backups" puts auto-saves next to the .rpp-bak files.
 #   saveundostatesproj: 512 "all versions in one large .rpp-bak" (the other
 #     choice of the same radio group as the timestamped backups).
 #   autosaveint: the auto-save interval in minutes; absent = 15.
 #   projdefrecpath: the media path of new projects; absent = "Media".
+#   copyimpmedia: 1 copy imported media into the project media directory,
+#     16 also when pasting; absent = 1.
+#   saveFlags: the Save As dialog's checkboxes, 1 "Create subdirectory for
+#     project"; absent = 0.
+#   defsavepath, defrenderpath, defrecpath: Preferences > Paths. A relative
+#     defrenderpath is relative to the project directory.
+#   altpeaks: 1 store all peak caches in altpeakspath; absent = 4.
 #   reccfg: the recording format of new projects; absent = WAV 24-bit.
 SETTINGS: tuple[Setting, ...] = (
-    Setting("loopnewitems", 1, "Loop source off for new MIDI items and imported items",
+    Setting("loopnewitems", 2, "Loop source off for new MIDI items and imported items",
             clear_bits=2 | 4, absent=14),
-    Setting("saveopts", 1, "Timestamped .rpp-bak backups, auto-save to timestamped files",
-            set_bits=1 | 4 | 16, absent=12977),
-    Setting("saveundostatesproj", 1, "No single large .rpp-bak with all versions",
+    Setting("saveopts", 2, "Timestamped .rpp-bak backups and auto-saves, both in the project's Backups folder",
+            set_bits=1 | 16 | 4096 | 8, clear_bits=4 | 8192, absent=12977),
+    Setting("autosavedir", 2, "Auto-save folder: Backups, inside the project folder",
+            kind="value", value="Backups", absent=""),
+    Setting("saveundostatesproj", 2, "No single large .rpp-bak with all versions",
             clear_bits=512),
-    Setting("autosaveint", 1, "Auto-save every 5 minutes", kind="value", value="5", absent="15"),
-    Setting("projdefrecpath", 1, "Recordings into the project's Media folder",
-            kind="value", value="Media", absent="Media"),
-    Setting("reccfg", 1, "Recording format WAV 24-bit only", kind="reccfg"),
+    Setting("autosaveint", 2, "Auto-save every 5 minutes", kind="value", value="5", absent="15"),
+    Setting("defsavepath", 2, f"New projects are saved in {PROJECTS_DIR}",
+            kind="value", value=PROJECTS_DIR, absent=""),
+    Setting("saveFlags", 2, "Save As creates a folder for the project",
+            set_bits=1, absent=0),
+    Setting("projdefrecpath", 2, "Recordings and imported files into the project's Audio folder",
+            kind="value", value="Audio", absent="Media"),
+    Setting("copyimpmedia", 2, "Imported media is copied into the project",
+            set_bits=1, absent=1),
+    Setting("defrenderpath", 2, "Renders into the project's Renders folder",
+            kind="value", value="Renders", absent=""),
+    Setting("altpeaks", 2, f"Peak files (waveform cache) in {PROJECTS_DIR}/_Peaks",
+            set_bits=1, absent=4),
+    Setting("altpeakspath", 2, f"Peak file folder {PROJECTS_DIR}/_Peaks",
+            kind="value", value=PROJECTS_DIR + "/_Peaks", absent=""),
+    Setting("defrecpath", 2, f"Recordings of unsaved projects into {PROJECTS_DIR}/_Unsaved",
+            kind="value", value=PROJECTS_DIR + "/_Unsaved", absent=""),
+    Setting("reccfg", 2, "Recording format WAV 24-bit only", kind="reccfg"),
 )
-SWS_SINCE = 1
+SWS_SINCE = 2
 SWS_LABEL = "SWS auto colour for tracks off (markers and regions stay)"
 
 
 def pending_settings(ini_text: str, applied: int | None) -> list[tuple[Setting, str | None, str]]:
-    """The settings newer than `applied` that would change: (setting, old, new)."""
+    """The settings newer than `applied` that would change: (setting, old, new).
+    IniError when reaper.ini has no main section (or has it twice)."""
+    if not has_section(ini_text, MAIN_SECTION):
+        raise IniError(f"reaper.ini has no [{MAIN_SECTION}] section (any case): nothing written")
     out = []
     base = applied or 0
     for s in SETTINGS:
         if not (base < s.since <= DEFAULTS_VERSION):
             continue
-        current = ini_get(ini_text, "REAPER", s.key)
+        current = ini_get(ini_text, MAIN_SECTION, s.key)
         new = s.wanted(current)
         if new is not None:
             out.append((s, current, new))
@@ -251,11 +421,18 @@ def pending_settings(ini_text: str, applied: int | None) -> list[tuple[Setting, 
 
 
 def apply_settings(ini_text: str, changes: list[tuple[Setting, str | None, str]]) -> str:
+    """The new reaper.ini text. IniError when the result fails the guard."""
+    new_text = ini_text
+    allowed: set[str] = set()
     for s, _old, new in changes:
-        ini_text = ini_set(ini_text, "REAPER", s.key, new)
+        new_text = ini_set(new_text, MAIN_SECTION, s.key, new)
         if s.kind == "reccfg":
-            ini_text = ini_set(ini_text, "REAPER", "reccfg_sz", str(len(new) // 2 - 1))
-    return ini_text
+            new_text = ini_set(new_text, MAIN_SECTION, "reccfg_sz", str(len(new) // 2 - 1))
+        allowed |= s.keys()
+    problems = verify_ini_edit(ini_text, new_text, {MAIN_SECTION: allowed})
+    if problems:
+        raise IniError("reaper.ini edit refused: " + "; ".join(problems))
+    return new_text
 
 
 def sws_track_autocolor(text: str) -> bool | None:
@@ -264,8 +441,13 @@ def sws_track_autocolor(text: str) -> bool | None:
 
 
 def sws_disable_track_autocolor(text: str) -> str:
-    """AutoColorEnable=0; the marker and region switches and the rules stay."""
-    return ini_set(text, "SWS", "AutoColorEnable", "0")
+    """AutoColorEnable=0; the marker and region switches and the rules stay.
+    IniError when the result fails the guard."""
+    new = ini_set(text, "SWS", "AutoColorEnable", "0")
+    problems = verify_ini_edit(text, new, {"SWS": {"AutoColorEnable"}})
+    if problems:
+        raise IniError(f"{SWS_AUTOCOLOR_FILE} edit refused: " + "; ".join(problems))
+    return new
 
 
 # --------------------------------------------------------------------------
@@ -525,16 +707,23 @@ class DirPlan:
     settings: list = field(default_factory=list)   # (Setting, old, new)
     sws: bool = False                               # turn SWS track auto colour off
     scripts: list = field(default_factory=list)     # what install_autocolor would do
+    error: str | None = None                        # why this configuration is left alone
 
     @property
     def due(self) -> bool:
         return (self.applied or 0) < DEFAULTS_VERSION
 
     def describe(self) -> list[str]:
+        if self.error:
+            return [f"left alone: {self.error}"]
         lines = [f"{s.label}  ({s.key}: {old if old is not None else 'unset'} -> {new})"
                  for s, old, new in self.settings]
         if self.sws:
             lines.append(f"{SWS_LABEL}  ({SWS_AUTOCOLOR_FILE}: AutoColorEnable -> 0)")
+        if self.due:
+            missing = [str(projects_root() / d) for d in PROJECT_SUBDIRS if not (projects_root() / d).is_dir()]
+            if missing:
+                lines.append("Create " + ", ".join(missing))
         lines += [f"NIRUX Auto Color: {x}" for x in self.scripts]
         return lines
 
@@ -546,14 +735,18 @@ def plan_dir(rdir: Path, state: dict | None = None) -> DirPlan:
     if plan.due:
         try:
             plan.settings = pending_settings(_read(rdir / "reaper.ini"), applied)
-        except OSError:
-            plan.settings = []
+        except OSError as exc:
+            plan.error = f"cannot read reaper.ini: {exc}"
+        except IniError as exc:
+            plan.error = str(exc)
         sws = rdir / SWS_AUTOCOLOR_FILE
-        if (applied or 0) < SWS_SINCE <= DEFAULTS_VERSION and sws.is_file():
+        if not plan.error and (applied or 0) < SWS_SINCE <= DEFAULTS_VERSION and sws.is_file():
             try:
                 plan.sws = bool(sws_track_autocolor(_read(sws)))
             except OSError:
                 plan.sws = False
+            except IniError as exc:
+                plan.error = f"{SWS_AUTOCOLOR_FILE}: {exc}"
     plan.scripts = install_autocolor(rdir, dry_run=True)
     return plan
 
@@ -566,9 +759,23 @@ class ApplyResult:
     backups: list = field(default_factory=list)
 
 
+def ensure_project_dirs() -> list[str]:
+    """Create ~/Music/Reaper-projects/_Peaks and _Unsaved when missing."""
+    made = []
+    for name in PROJECT_SUBDIRS:
+        d = projects_root() / name
+        if not d.is_dir():
+            d.mkdir(parents=True, exist_ok=True)
+            made.append(str(d))
+    return made
+
+
 def apply_defaults(*, dirs: list[Path] | None = None, running: bool | None = None) -> ApplyResult:
     """Apply what is due, in every resource directory. Writes nothing at all
-    while REAPER runs."""
+    while REAPER runs. A configuration whose reaper.ini or
+    sws-autocoloricon.ini we will not edit (no main section, a section twice,
+    an edit that fails the guard) is left completely alone, is not marked as
+    applied, and makes the exit code 1."""
     res = ApplyResult()
     dirs = resource_dirs() if dirs is None else dirs
     if not dirs:
@@ -583,15 +790,23 @@ def apply_defaults(*, dirs: list[Path] | None = None, running: bool | None = Non
     for rdir in dirs:
         try:
             plan = plan_dir(rdir, state)
-            if plan.settings:
-                ini = rdir / "reaper.ini"
+            if plan.error:
+                res.failed.append(f"{rdir}: {plan.error}")
+                continue
+            # Compute and check both edits before writing either.
+            ini = rdir / "reaper.ini"
+            sws = rdir / SWS_AUTOCOLOR_FILE
+            new_ini = apply_settings(_read(ini), plan.settings) if plan.settings else None
+            new_sws = sws_disable_track_autocolor(_read(sws)) if plan.sws else None
+            if plan.due:
+                res.done += [f"created {d}" for d in ensure_project_dirs()]
+            if new_ini is not None:
                 res.backups.append(str(_backup_once(ini, DEFAULTS_VERSION)))
-                _write_atomic(ini, apply_settings(_read(ini), plan.settings))
+                _write_atomic(ini, new_ini)
                 res.done += [f"{rdir}: {s.label}" for s, _, _ in plan.settings]
-            if plan.sws:
-                sws = rdir / SWS_AUTOCOLOR_FILE
+            if new_sws is not None:
                 res.backups.append(str(_backup_once(sws, DEFAULTS_VERSION)))
-                _write_atomic(sws, sws_disable_track_autocolor(_read(sws)))
+                _write_atomic(sws, new_sws)
                 res.done.append(f"{rdir}: {SWS_LABEL}")
             res.done += [f"{rdir}: NIRUX Auto Color: {x}" for x in install_autocolor(rdir)]
             if plan.due:
@@ -602,6 +817,8 @@ def apply_defaults(*, dirs: list[Path] | None = None, running: bool | None = Non
                     "changed": [s.key for s, _, _ in plan.settings] + (["sws:AutoColorEnable"] if plan.sws else []),
                 }
                 _save_state(state)
+        except IniError as exc:
+            res.failed.append(f"{rdir}: {exc}")
         except OSError as exc:
             res.failed.append(f"{rdir}: {exc}")
     if res.failed:
@@ -620,12 +837,13 @@ def status(version: str = "") -> dict:
         try:
             sws_file = rdir / SWS_AUTOCOLOR_FILE
             sws_on = sws_track_autocolor(_read(sws_file)) if sws_file.is_file() else None
-        except OSError:
+        except (OSError, IniError):
             pass
         dirs.append({
             "path": str(rdir),
             "applied": plan.applied,
             "due": plan.due,
+            "error": plan.error,
             "pending": [s.key for s, _, _ in plan.settings] + (["sws:AutoColorEnable"] if plan.sws else []),
             "autocolor_installed": autocolor_installed(rdir),
             "autocolor_startup": startup_has_block(rdir),
@@ -641,6 +859,8 @@ def status(version: str = "") -> dict:
         "dirs": dirs,
         "applied": (min(a or 0 for a in applied) or None) if dirs else None,
         "pending": any(d["due"] or d["autocolor_changes"] for d in dirs),
+        "errors": [f"{d['path']}: {d['error']}" for d in dirs if d["error"]],
+        "projects_dir": str(projects_root()),
         "defaults_command": ["reaper-suite", "--defaults", "--yes"],
         "exit_codes": {"ok": 0, "failed": 1, "reaper_running": EXIT_REAPER_RUNNING,
                        "no_config": EXIT_NO_CONFIG},

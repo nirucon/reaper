@@ -51,6 +51,105 @@ AutoColor 3="(regions)" 333 0
 """
 
 
+# A reaper.ini laid out the way the portable Linux tarball writes it (as on
+# niruxwork): the main section is lowercase [reaper], with sections around it
+# whose names start the same way. Values are made up.
+NIRUXWORK_INI = """[.swell]
+ui_scale=1.0 // scales the sizes in libSwell.colortheme
+
+[.swell_recent_path]
+path0=/home/x/Music/Reaper-projects
+
+[midiedit]
+scnotes=128
+
+[nag]
+nag=0123456789ABCDEF
+
+[reaper]
+alsa_indev=hw:CARD=Scarlett,DEV=0
+alsa_outdev=hw:CARD=Scarlett,DEV=0
+altpeaks=4
+autosavedir=
+defsavepath=/home/x/Songs
+linux_audio_bits=24
+linux_audio_bsize=256
+linux_audio_mode=0
+linux_audio_nch_in=2
+linux_audio_srate=48000
+loopnewitems=46
+midiins=1
+midiins_h0=5
+peakcachegenmode=3
+projdefrecpath=Media
+saveopts=12981
+vstpath=/home/x/.vst
+
+[REAPER-fxadd]
+fx0=ReaEQ
+
+[Recent]
+recent01=/home/x/Songs/a/a.RPP
+
+[SWS]
+lastver=2.14.0
+
+[verchk]
+lastt=1795969527
+
+[wave sink defaults]
+wav_bits=24
+"""
+
+# The othala layout: the main section is [REAPER] in capitals, more sections.
+OTHALA_INI = """[REAPER]
+audioclosestop=0
+copyimpmedia=17
+lastthemefn5=/x/ColorThemes/Niru Noir.ReaperThemeZip
+linux_audio_mode=1
+jack_rtprio=80
+reccfg=65766177180001CC
+reccfg_sz=7
+saveopts=12981
+autosaveint=5
+
+[REAPER-fxadd]
+fx0=ReaComp
+
+[.swell]
+ui_scale=1.25
+
+[Recent]
+recent01=/home/x/a.RPP
+recent02=/home/x/b.RPP
+
+[recentfx]
+count=0
+
+[midiedit]
+scnotes=128
+
+[toolbar:1]
+title=Main
+
+[wave sink defaults]
+wav_bits=24
+"""
+
+
+def sections(text):
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("[")]
+
+
+def legacy_120_ini_set(text, section, key, value):
+    """reaper-suite 1.2.0's broken lookup: exact-case section names, and a
+    missing section appended at the end. Kept here to reproduce the bug."""
+    lines = text.splitlines(keepends=True)
+    if not any(line.strip() == f"[{section}]" for line in lines):
+        return text + f"[{section}]\n{key}={value}\n"
+    raise AssertionError("not the case under test")
+
+
 def load_cli():
     spec = importlib.util.spec_from_file_location(
         "reaper_suite_cli", Path(__file__).resolve().parents[1] / "scripts" / "reaper-suite.py")
@@ -67,7 +166,10 @@ class Base(unittest.TestCase):
         (self.res / "reaper.ini").write_text(REAPER_INI)
         self.state = self.tmp / "state"
         self.stack = contextlib.ExitStack()
-        self.stack.enter_context(patch.dict(os.environ, {"REAPER_SUITE_RESOURCE_DIRS": str(self.res)}))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.stack.enter_context(patch.dict(os.environ, {"REAPER_SUITE_RESOURCE_DIRS": str(self.res),
+                                                         "HOME": str(self.home)}))
         self.stack.enter_context(patch.object(core, "STATE_DIR", self.state))
         self.running = False
         self.stack.enter_context(patch.object(studio, "reaper_running", lambda: self.running))
@@ -92,9 +194,9 @@ class IniEdit(unittest.TestCase):
         self.assertIn("vstpath=\nautosaveint=5\n\n[Recent]", out)
         self.assertEqual(out.replace("autosaveint=5\n", ""), text)
 
-    def test_missing_section_and_crlf(self):
-        out = studio.ini_set("[A]\r\nx=1", "SWS", "AutoColorEnable", "0")
-        self.assertEqual(out, "[A]\r\nx=1\r\n[SWS]\r\nAutoColorEnable=0\r\n")
+    def test_missing_section_is_refused_and_crlf(self):
+        with self.assertRaises(studio.IniError):
+            studio.ini_set("[A]\r\nx=1", "SWS", "AutoColorEnable", "0")
         out = studio.ini_set("[SWS]\r\nAutoColorEnable=1\r\n", "SWS", "AutoColorEnable", "0")
         self.assertEqual(out, "[SWS]\r\nAutoColorEnable=0\r\n")
 
@@ -104,6 +206,15 @@ class IniEdit(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="rs-home-")
+        self.env = patch.dict(os.environ, {"HOME": self.home})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        os.rmdir(self.home)
+
     def changes(self, text, applied=None):
         return {s.key: (old, new) for s, old, new in studio.pending_settings(text, applied)}
 
@@ -111,32 +222,55 @@ class Settings(unittest.TestCase):
         ch = self.changes(REAPER_INI)
         # 46 = 32|8|4|2: MIDI (2) and imported (4) off, the rest kept.
         self.assertEqual(ch["loopnewitems"], ("46", "40"))
-        # 12964 | 1|4|16 = 12985; the other bits stay.
-        self.assertEqual(ch["saveopts"], ("12964", str(12964 | 21)))
+        # .rpp-bak timestamped into Backups, auto-save into autosavedir; the
+        # project-directory auto-save (4) and AutoSaves/ (8192) off.
+        self.assertEqual(ch["saveopts"], ("12964", str((12964 | 1 | 16 | 4096 | 8) & ~(4 | 8192))))
         self.assertEqual(ch["saveundostatesproj"], ("513", "1"))
         self.assertEqual(ch["autosaveint"], (None, "5"))
+        self.assertEqual(ch["autosavedir"], ("", "Backups"))
         self.assertEqual(ch["reccfg"], ("65766177100001C4", studio.WAV24_RECCFG))
-        self.assertNotIn("projdefrecpath", ch)  # absent means Media already
+        self.assertEqual(ch["projdefrecpath"], (None, "Audio"))  # absent means Media
 
     def test_absent_keys_use_reaper_defaults(self):
         ch = self.changes("[REAPER]\n")
-        self.assertEqual(ch["loopnewitems"], (None, "8"))         # 14 & ~6
-        self.assertEqual(ch["saveopts"], (None, str(12977 | 4)))  # timestamped already on
+        self.assertEqual(ch["loopnewitems"], (None, "8"))            # 14 & ~6
+        self.assertEqual(ch["saveopts"], (None, "4793"))             # 12977 | 8 & ~8192
+        self.assertEqual(ch["saveFlags"], (None, "1"))
+        self.assertEqual(ch["altpeaks"], (None, "5"))                # 4 | 1
         self.assertNotIn("saveundostatesproj", ch)
-        self.assertNotIn("reccfg", ch)                            # WAV 24 is REAPER's default
-        self.assertEqual(set(ch), {"loopnewitems", "saveopts", "autosaveint"})
+        self.assertNotIn("copyimpmedia", ch)                         # absent = 1: copying already
+        self.assertNotIn("reccfg", ch)                               # WAV 24 is REAPER's default
+        root = os.path.join(self.home, "Music", "Reaper-projects")
+        self.assertEqual(ch["defsavepath"], (None, root))
+        self.assertEqual(ch["altpeakspath"], (None, root + "/_Peaks"))
+        self.assertEqual(ch["defrecpath"], (None, root + "/_Unsaved"))
+        self.assertEqual(ch["defrenderpath"], (None, "Renders"))
+        self.assertEqual(ch["autosavedir"], (None, "Backups"))
+        self.assertEqual(set(ch), {"loopnewitems", "saveopts", "saveFlags", "altpeaks", "autosaveint",
+                                   "autosavedir", "defsavepath", "altpeakspath", "defrecpath",
+                                   "defrenderpath", "projdefrecpath"})
 
-    def test_values(self):
-        ch = self.changes("[REAPER]\nprojdefrecpath=Audio\nautosaveint=5\nreccfg=65766177180101CD\n")
-        self.assertEqual(ch["projdefrecpath"], ("Audio", "Media"))
+    def test_values_are_the_owners_even_over_the_users(self):
+        # Once per version, the approved value replaces what was there.
+        ch = self.changes("[REAPER]\nprojdefrecpath=Media\nautosaveint=5\nreccfg=65766177180101CD\n"
+                          "defsavepath=/somewhere/else\n")
+        self.assertEqual(ch["projdefrecpath"], ("Media", "Audio"))
+        self.assertTrue(ch["defsavepath"][1].endswith("/Music/Reaper-projects"))
         self.assertNotIn("autosaveint", ch)
         self.assertNotIn("reccfg", ch)  # already WAV 24-bit, its options stay
+        ch = self.changes("[REAPER]\nprojdefrecpath=Audio\n")
+        self.assertNotIn("projdefrecpath", ch)
+
+    def test_home_is_expanded(self):
+        self.assertEqual(studio.expand("~/Music"), self.home + "/Music")
+        self.assertEqual(studio.expand("Renders"), "Renders")
+        self.assertEqual(studio.projects_root(), Path(self.home) / "Music" / "Reaper-projects")
 
     def test_non_wav_format_becomes_wav24(self):
-        ch = self.changes("[REAPER]\nreccfg=63616c66100000\nreccfg_sz=9\n")
+        text = "[REAPER]\nreccfg=63616c66100000\nreccfg_sz=9\n"
+        ch = self.changes(text)
         self.assertEqual(ch["reccfg"][1], studio.WAV24_RECCFG)
-        out = studio.apply_settings("[REAPER]\nreccfg=63616c66100000\nreccfg_sz=9\n",
-                                    studio.pending_settings("[REAPER]\nreccfg=63616c66100000\nreccfg_sz=9\n", None))
+        out = studio.apply_settings(text, studio.pending_settings(text, None))
         self.assertIn("reccfg=65766177180001CC\nreccfg_sz=7\n", out)
 
     def test_wav24_checksum(self):
@@ -145,6 +279,165 @@ class Settings(unittest.TestCase):
 
     def test_nothing_after_the_version(self):
         self.assertEqual(self.changes(REAPER_INI, applied=studio.DEFAULTS_VERSION), {})
+
+    def test_version_1_gets_everything_again(self):
+        # 1.2.0's version 1 could break reaper.ini, so every setting is new in 2.
+        self.assertEqual(studio.DEFAULTS_VERSION, 2)
+        self.assertTrue(all(s.since == 2 for s in studio.SETTINGS))
+        self.assertEqual(self.changes(REAPER_INI, applied=1), self.changes(REAPER_INI))
+
+
+class Guard(unittest.TestCase):
+    def test_a_clean_edit_passes(self):
+        new = studio.ini_set(NIRUXWORK_INI, "REAPER", "autosaveint", "5")
+        self.assertEqual(studio.verify_ini_edit(NIRUXWORK_INI, new, {"REAPER": {"autosaveint"}}), [])
+
+    def test_appended_section_is_caught(self):
+        bad = NIRUXWORK_INI + "[REAPER]\nautosaveint=5\n"
+        problems = studio.verify_ini_edit(NIRUXWORK_INI, bad, {"REAPER": {"autosaveint"}})
+        self.assertTrue(any("sections before" in p for p in problems), problems)
+        self.assertTrue(any("twice" in p for p in problems), problems)
+
+    def test_lost_and_changed_lines_are_caught(self):
+        lost = NIRUXWORK_INI.replace("alsa_indev=hw:CARD=Scarlett,DEV=0\n", "")
+        self.assertTrue(studio.verify_ini_edit(NIRUXWORK_INI, lost, {"REAPER": {"autosaveint"}}))
+        changed = NIRUXWORK_INI.replace("wav_bits=24", "wav_bits=16")
+        self.assertTrue(studio.verify_ini_edit(NIRUXWORK_INI, changed, {"REAPER": {"wav_bits"}}))
+        gone = NIRUXWORK_INI.replace("[verchk]\nlastt=1795969527\n", "")
+        self.assertTrue(studio.verify_ini_edit(NIRUXWORK_INI, gone, {}))
+
+    def test_unexpected_and_duplicate_keys_are_caught(self):
+        extra = NIRUXWORK_INI.replace("vstpath=/home/x/.vst\n", "vstpath=/home/x/.vst\nfoo=1\n")
+        self.assertTrue(studio.verify_ini_edit(NIRUXWORK_INI, extra, {"REAPER": {"autosaveint"}}))
+        dup = NIRUXWORK_INI.replace("vstpath=/home/x/.vst\n", "vstpath=/home/x/.vst\nsaveopts=1\n")
+        problems = studio.verify_ini_edit(NIRUXWORK_INI, dup, {"REAPER": {"saveopts"}})
+        self.assertTrue(any("key twice" in p for p in problems), problems)
+
+    def test_duplicate_main_section_in_the_file_is_refused(self):
+        text = "[reaper]\na=1\n[REAPER]\nb=2\n"
+        with self.assertRaises(studio.IniError):
+            studio.ini_get(text, "REAPER", "a")
+        with self.assertRaises(studio.IniError):
+            studio.pending_settings(text, None)
+
+
+class Layouts(unittest.TestCase):
+    """Both real layouts: the edit lands in the one main section, whatever its
+    case, and nothing else in the file changes."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="rs-home-")
+        self.env = patch.dict(os.environ, {"HOME": self.home})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        os.rmdir(self.home)
+
+    def check(self, text, header):
+        changes = studio.pending_settings(text, None)
+        out = studio.apply_settings(text, changes)
+        self.assertEqual(sections(out), sections(text))
+        self.assertEqual(sum(1 for x in sections(out) if x.lower() == "[reaper]"), 1)
+        changed = {s.key.lower() for s, _, _ in changes} | {"reccfg_sz"}
+        old_lines = [l for l in text.splitlines() if l.strip()]
+        new_lines = set(out.splitlines())
+        for line in old_lines:
+            if line.partition("=")[0].lower() not in changed:
+                self.assertIn(line, new_lines)
+        # Every changed key sits in the main section, once.
+        lines = out.splitlines()
+        start = lines.index(header)
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+        main = lines[start + 1:end]
+        for s, _, new in changes:
+            self.assertEqual([l for l in lines if l.partition("=")[0] == s.key], [f"{s.key}={new}"])
+            self.assertIn(f"{s.key}={new}", main)
+        self.assertEqual(studio.verify_ini_edit(text, out, {"REAPER": changed}), [])
+        return out, changes
+
+    def test_niruxwork_lowercase(self):
+        out, changes = self.check(NIRUXWORK_INI, "[reaper]")
+        keys = {s.key for s, _, _ in changes}
+        self.assertIn("projdefrecpath", keys)          # present: Media -> Audio, in place
+        self.assertIn("projdefrecpath=Audio", out)
+        self.assertNotIn("projdefrecpath=Media", out)
+        self.assertIn("saveFlags", keys)               # absent: added to [reaper]
+        self.assertIn("altpeaks=5\n", out)                # present: in place
+        # Absent keys go at the end of [reaper], before the blank line and
+        # the next section.
+        self.assertRegex(out, r"vstpath=/home/x/\.vst\nautosaveint=5\nsaveFlags=1\n(.+\n)+\n\[REAPER-fxadd\]")
+        self.assertNotIn("[REAPER]", out)
+        self.assertIn("[REAPER-fxadd]\nfx0=ReaEQ\n", out)
+        self.assertIn("[wave sink defaults]\nwav_bits=24\n", out)
+        self.assertTrue(out.endswith("[wave sink defaults]\nwav_bits=24\n"))
+
+    def test_othala_uppercase(self):
+        out, changes = self.check(OTHALA_INI, "[REAPER]")
+        keys = {s.key for s, _, _ in changes}
+        self.assertNotIn("autosaveint", keys)          # already 5
+        self.assertNotIn("reccfg", keys)               # already WAV 24
+        self.assertNotIn("copyimpmedia", keys)         # 17 has bit 1 already
+        self.assertIn("copyimpmedia=17", out)
+        self.assertIn("saveopts=4793", out)            # 12981 | 8 & ~(4|8192)
+        self.assertIn("[REAPER-fxadd]\nfx0=ReaComp\n", out)
+
+    def test_sws_section_in_any_case(self):
+        text = "[sws]\nAutoColorEnable=1\nAutoColorMarkerEnable=1\n[Other]\nx=1\n"
+        self.assertTrue(studio.sws_track_autocolor(text))
+        out = studio.sws_disable_track_autocolor(text)
+        self.assertEqual(out, text.replace("AutoColorEnable=1", "AutoColorEnable=0"))
+
+
+class Regression120(Base):
+    """reaper-suite 1.2.0 appended a second [REAPER] to a reaper.ini whose
+    main section was [reaper], and REAPER then lost the user's settings."""
+
+    def test_the_old_lookup_appended_a_section(self):
+        broken = legacy_120_ini_set(NIRUXWORK_INI, "REAPER", "autosaveint", "5")
+        self.assertEqual(len(sections(broken)), len(sections(NIRUXWORK_INI)) + 1)
+        # The guard refuses exactly that result.
+        self.assertTrue(studio.verify_ini_edit(NIRUXWORK_INI, broken, {"REAPER": {"autosaveint"}}))
+        # The new lookup finds [reaper] and edits it in place.
+        fixed = studio.ini_set(NIRUXWORK_INI, "REAPER", "autosaveint", "5")
+        self.assertEqual(sections(fixed), sections(NIRUXWORK_INI))
+        self.assertEqual(studio.ini_get(fixed, "REAPER", "autosaveint"), "5")
+
+    def test_apply_on_a_lowercase_file_keeps_everything(self):
+        (self.res / "reaper.ini").write_text(NIRUXWORK_INI)
+        res = studio.apply_defaults()
+        self.assertEqual(res.code, 0, res.failed)
+        out = self.ini()
+        self.assertEqual(sections(out), sections(NIRUXWORK_INI))
+        for line in ("alsa_indev=hw:CARD=Scarlett,DEV=0", "linux_audio_srate=48000", "midiins_h0=5",
+                     "peakcachegenmode=3", "recent01=/home/x/Songs/a/a.RPP", "nag=0123456789ABCDEF"):
+            self.assertIn(line, out)
+        self.assertEqual((self.res / "reaper.ini.reaper-suite-defaults-v2.bak").read_text(), NIRUXWORK_INI)
+
+    def test_no_main_section_writes_nothing(self):
+        text = "[.swell]\nui_scale=1.0\n\n[Recent]\nrecent01=/x.RPP\n"
+        (self.res / "reaper.ini").write_text(text)
+        (self.res / studio.SWS_AUTOCOLOR_FILE).write_text(SWS_INI)
+        res = studio.apply_defaults()
+        self.assertEqual(res.code, 1)
+        self.assertTrue(any("no [REAPER] section" in f for f in res.failed), res.failed)
+        self.assertEqual(self.ini(), text)
+        self.assertEqual((self.res / studio.SWS_AUTOCOLOR_FILE).read_text(), SWS_INI)
+        self.assertFalse(list(self.res.glob("*.bak")))
+        self.assertFalse((self.state / studio.STATE_FILE).exists())
+        self.assertFalse((self.res / "Scripts").exists())
+        st = studio.status("x")
+        self.assertIn("no [REAPER] section", st["dirs"][0]["error"])
+        self.assertTrue(st["errors"])
+
+    def test_guard_failure_writes_nothing(self):
+        def bad(text, changes):
+            raise studio.IniError("reaper.ini edit refused: test")
+        with patch.object(studio, "apply_settings", bad):
+            res = studio.apply_defaults()
+        self.assertEqual(res.code, 1)
+        self.assertEqual(self.ini(), REAPER_INI)
+        self.assertFalse((self.state / studio.STATE_FILE).exists())
 
 
 class Sws(unittest.TestCase):
@@ -241,10 +534,14 @@ class Once(Base):
         self.assertIn("autosaveint=5\n", ini)
         self.assertIn("lastthemefn5=/x/ColorThemes/Niru Noir.ReaperThemeZip\n", ini)
         self.assertIn("recent01=/home/x/song.RPP", ini)
-        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v1.bak").read_text() == REAPER_INI)
+        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v2.bak").read_text() == REAPER_INI)
+        self.assertIn("projdefrecpath=Audio\n", ini)
+        root = self.home / "Music" / "Reaper-projects"
+        self.assertTrue((root / "_Peaks").is_dir())
+        self.assertTrue((root / "_Unsaved").is_dir())
         self.assertIn("AutoColorEnable=0", (self.res / studio.SWS_AUTOCOLOR_FILE).read_text())
         state = json.loads((self.state / studio.STATE_FILE).read_text())
-        self.assertEqual(state["dirs"][str(self.res.resolve())]["defaults_version"], 1)
+        self.assertEqual(state["dirs"][str(self.res.resolve())]["defaults_version"], 2)
 
         # The user turns MIDI looping back on and SWS track colouring too:
         # a later run of the same version leaves both alone.
@@ -259,16 +556,24 @@ class Once(Base):
     def test_new_version_applies_only_its_new_keys(self):
         studio.apply_defaults()
         (self.res / "reaper.ini").write_text(self.ini().replace("autosaveint=5", "autosaveint=30"))
-        extra = studio.Setting("autosaveint", 2, "test", kind="value", value="7")
-        newer = studio.Setting("projdefrecpath", 2, "test2", kind="value", value="Rec", absent="Media")
-        with patch.object(studio, "DEFAULTS_VERSION", 2), \
+        newer = studio.Setting("vstpath", 3, "test2", kind="value", value="/vst")
+        with patch.object(studio, "DEFAULTS_VERSION", 3), \
                 patch.object(studio, "SETTINGS", studio.SETTINGS + (newer,)):
             res = studio.apply_defaults()
-        self.assertEqual(res.code, 0)
-        self.assertIn("autosaveint=30", self.ini())   # v1 key not re-applied
-        self.assertIn("projdefrecpath=Rec", self.ini())
-        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v2.bak").exists())
-        del extra
+        self.assertEqual(res.code, 0, res.failed)
+        self.assertIn("autosaveint=30", self.ini())   # v2 key not re-applied
+        self.assertIn("vstpath=/vst", self.ini())
+        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v3.bak").exists())
+
+    def test_version_1_state_gets_version_2(self):
+        state_file = self.state / studio.STATE_FILE
+        self.state.mkdir()
+        state_file.write_text(json.dumps({"format": 1, "dirs": {str(self.res.resolve()): {"defaults_version": 1}}}))
+        res = studio.apply_defaults()
+        self.assertEqual(res.code, 0, res.failed)
+        self.assertIn("loopnewitems=40", self.ini())
+        self.assertIn("autosavedir=Backups", self.ini())
+        self.assertEqual(json.loads(state_file.read_text())["dirs"][str(self.res.resolve())]["defaults_version"], 2)
 
     def test_running_reaper_writes_nothing(self):
         self.running = True
@@ -291,7 +596,8 @@ class Once(Base):
         studio.apply_defaults()
         st = studio.status("x")
         self.assertFalse(st["pending"])
-        self.assertEqual(st["applied"], 1)
+        self.assertEqual(st["applied"], 2)
+        self.assertEqual(st["errors"], [])
         self.assertTrue(st["dirs"][0]["autocolor_installed"])
         self.assertTrue(st["dirs"][0]["autocolor_startup"])
 
