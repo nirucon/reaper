@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import reaperlib as core  # noqa: E402
 import reaperprofiles as profiles  # noqa: E402
+import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
 VERSION = "1.1.0"
@@ -34,7 +35,10 @@ VERSION = "1.1.0"
 # self-update only ever fetches code you control.
 SELF_REPO = os.environ.get("REAPER_SUITE_REPO") or "nirucon/reaper"
 SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
-SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py", "scripts/reapertui.py")
+SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
+              "scripts/reapertui.py", "scripts/reaperstudio.py",
+              "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
+              "scripts/lua/nirux_autocolor_recolor.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 
@@ -127,6 +131,7 @@ def action_check(distro: core.Distro, *, json_out: bool = False,
             },
             "license": core.license_installed(prefix),
             "tuning": core.tune_status(VERSION),
+            "studio_defaults": studio.status(VERSION),
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -1000,6 +1005,7 @@ def action_full_setup(distro: core.Distro) -> int:
     print("    3. Windows VST support (Wine + yabridge)")
     print("    4. Audio optimisation for recording")
     print("    5. Licence")
+    print("    6. Studio defaults and track auto colour")
     print()
 
     if not tui.confirm("Continue?", default=True):
@@ -1032,6 +1038,10 @@ def action_full_setup(distro: core.Distro) -> int:
     ensure_license()
 
     print()
+    if tui.confirm("Step 6: REAPER studio defaults and NIRUX track auto colour?", default=True):
+        action_defaults()
+
+    print()
     tui.ok("Done. Start REAPER and record something.")
     return 0
 
@@ -1049,7 +1059,7 @@ def action_self_update() -> int:
 
     for rel in SELF_FILES:
         name = Path(rel).name
-        dest = here / name
+        dest = here / Path(rel).relative_to("scripts")
         url = f"{core.GITHUB_API}/repos/{SELF_REPO}/contents/{rel}?ref={SELF_BRANCH}"
         try:
             headers = core.github_headers()
@@ -1071,12 +1081,17 @@ def action_self_update() -> int:
         name = dest.name
         if dest.exists() and dest.read_bytes() == blob:
             continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(blob)
         dest.chmod(0o755 if name in ("reaper-suite.py", "install.sh") else 0o644)
         updated += 1
 
     if updated:
         tui.ok(f"Updated {updated} file(s). Restart reaper-suite to use them.")
+        # Bring an installed NIRUX Auto Color up to date, with the new code.
+        subprocess.run([sys.executable, str(here / "reaper-suite.py"), "--autocolor-refresh"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
     elif pending:
         tui.info("Already up to date.")
     else:
@@ -1253,6 +1268,18 @@ def _status_rows(distro: core.Distro, info: dict, auto: str | None) -> list[tupl
     else:
         rows.append(("Backup", "none yet", "info"))
 
+    # Studio defaults and NIRUX Auto Color: file reads only.
+    try:
+        st = studio.status(VERSION)
+        if not st["dirs"]:
+            rows.append(("Studio defaults", "start REAPER once first", "info"))
+        elif st["pending"]:
+            rows.append(("Studio defaults", f"version {st['defaults_version']} not applied yet", "warn"))
+        else:
+            rows.append(("Studio defaults", f"version {st['defaults_version']}, Auto Color installed", "ok"))
+    except Exception:  # never let a status row break the screen
+        pass
+
     rows.append(("Auto-update", auto or "off", "ok" if auto else "info"))
     return rows
 
@@ -1271,6 +1298,7 @@ def menu(distro: core.Distro) -> int:
             ("Themes", "theme-menu"),
             ("Set up Windows VST support", "windows-vst"),
             ("Check and optimise audio", "audio"),
+            ("Studio defaults and track auto colour", "defaults"),
             ("Install licence", "license"),
             ("Backups", "backup-menu"),
             ("Refresh version info", "refresh"),
@@ -1306,6 +1334,8 @@ def menu(distro: core.Distro) -> int:
                 action_windows_vst(distro)
             elif action == "audio":
                 _audio_screen(distro)
+            elif action == "defaults":
+                action_defaults()
             elif action == "license":
                 action_license(distro)
             elif action == "backup-menu":
@@ -1515,6 +1545,147 @@ def action_tune(distro: core.Distro, *, yes: bool = False, kernel: bool = False,
 
 
 # --------------------------------------------------------------------------
+# Studio defaults and NIRUX Auto Color
+# --------------------------------------------------------------------------
+
+def action_defaults_status(*, json_out: bool = False) -> int:
+    """Which studio defaults version each REAPER configuration has, offline."""
+    st = studio.status(VERSION)
+    if json_out:
+        import json
+        print(json.dumps(st, indent=2))
+        return 0
+    tui.header("REAPER studio defaults")
+    tui.kv("Defaults version", str(st["defaults_version"]))
+    tui.kv("REAPER running", "yes (defaults wait until it is closed)" if st["reaper_running"] else "no")
+    if not st["dirs"]:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return 0
+    for d in st["dirs"]:
+        print()
+        tui.kv("Configuration", d["path"])
+        tui.kv("Applied", f"version {d['applied']}" if d["applied"] else "not yet")
+        if d["pending"]:
+            tui.kv("Pending", ", ".join(d["pending"]))
+        tui.kv("NIRUX Auto Color", ("installed" if d["autocolor_installed"] else "not installed")
+               + (", starts with REAPER" if d["autocolor_startup"] else ""))
+        if d["sws_track_autocolor"] is not None:
+            tui.kv("SWS track auto colour", "on" if d["sws_track_autocolor"] else "off")
+    if st["pending"]:
+        print()
+        tui.dim("Run 'reaper-suite --defaults' to apply them.")
+    return 0
+
+
+def _print_defaults_result(res) -> None:
+    for line in res.done:
+        tui.ok(line)
+    for line in res.failed:
+        tui.warn(f"could not: {line}")
+    if res.backups:
+        tui.dim("Backups: " + ", ".join(sorted(set(res.backups))))
+
+
+def action_defaults(*, yes: bool = False, json_out: bool = False) -> int:
+    """Apply the studio defaults once per version, and install NIRUX Auto
+    Color. Writes nothing while REAPER runs (exit 75) or before REAPER has
+    a configuration (exit 76)."""
+    interactive = not yes and sys.stdin.isatty()
+    dirs = studio.resource_dirs()
+    running = studio.reaper_running()
+    if interactive:
+        tui.header("REAPER studio defaults")
+        if not dirs:
+            tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once, close it, and run this again.")
+            return studio.EXIT_NO_CONFIG
+        state = studio.load_state()
+        anything = False
+        for rdir in dirs:
+            plan = studio.plan_dir(rdir, state)
+            lines = plan.describe()
+            print()
+            tui.kv("Configuration", str(rdir))
+            if plan.applied:
+                tui.kv("Applied", f"version {plan.applied}")
+            if not lines:
+                tui.dim("    nothing to change")
+            for line in lines:
+                print(f"      - {line}")
+            anything = anything or bool(lines) or plan.due
+        print()
+        tui.dim("Each defaults version is applied once; what you change in REAPER afterwards stays.")
+        if running:
+            tui.warn("REAPER is running. Close it first: it rewrites reaper.ini when it exits.")
+            return studio.EXIT_REAPER_RUNNING
+        if not anything:
+            tui.ok("Everything is already in place.")
+            return 0
+        if not tui.confirm("Apply these changes?", default=True):
+            return 0
+    res = studio.apply_defaults(dirs=dirs, running=running)
+    if json_out:
+        import json
+        print(json.dumps({"ok": res.code == 0, "code": res.code, "done": res.done,
+                          "failed": res.failed, "backups": res.backups,
+                          "defaults_version": studio.DEFAULTS_VERSION}, indent=2))
+        return res.code
+    if res.code == studio.EXIT_REAPER_RUNNING:
+        tui.warn("REAPER is running: nothing changed. Close REAPER and run this again.")
+        return res.code
+    if res.code == studio.EXIT_NO_CONFIG:
+        tui.info("No REAPER configuration (reaper.ini) yet: nothing changed. Start REAPER once first.")
+        return res.code
+    _print_defaults_result(res)
+    if res.code == 0:
+        if not res.done:
+            tui.ok(f"Studio defaults {studio.DEFAULTS_VERSION} already in place.")
+        else:
+            tui.ok(f"Studio defaults {studio.DEFAULTS_VERSION} applied. They take effect when REAPER starts.")
+    return res.code
+
+
+def action_autocolor(*, refresh_only: bool = False) -> int:
+    """Install (or, with refresh_only, update an installed) NIRUX Auto Color."""
+    dirs = studio.resource_dirs()
+    if not dirs:
+        if not refresh_only:
+            tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+            return studio.EXIT_NO_CONFIG
+        return 0
+    rc = 0
+    for rdir in dirs:
+        try:
+            done = studio.install_autocolor(rdir, refresh_only=refresh_only)
+        except OSError as exc:
+            tui.warn(f"could not: {rdir}: {exc}")
+            rc = 1
+            continue
+        if refresh_only:
+            continue
+        for line in done:
+            tui.ok(f"{rdir}: {line}")
+        if not done:
+            tui.ok(f"{rdir}: NIRUX Auto Color already installed.")
+    if not refresh_only and rc == 0:
+        tui.dim("It starts with REAPER; restart REAPER if it is running.")
+    return rc
+
+
+def action_autocolor_remove() -> int:
+    running = studio.reaper_running()
+    rc = 0
+    for rdir in studio.resource_dirs():
+        try:
+            for line in studio.remove_autocolor(rdir, running=running):
+                tui.ok(f"{rdir}: {line}")
+        except OSError as exc:
+            tui.warn(f"could not: {rdir}: {exc}")
+            rc = 1
+    tui.dim("Track colours already set stay, and so do the studio defaults in reaper.ini.")
+    return rc
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -1557,7 +1728,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile-preview", metavar="FILE", help="show profile changes without applying")
     p.add_argument("--profile-apply", metavar="FILE", help="apply a reviewed profile, with rollback copy")
     p.add_argument("--yes", action="store_true",
-                   help="no questions: with --profile-apply or --tune")
+                   help="no questions: with --profile-apply, --tune or --defaults")
     p.add_argument("--tune", action="store_true",
                    help="apply the realtime audio tuning (idempotent; asks for sudo)")
     p.add_argument("--kernel", action="store_true",
@@ -1566,6 +1737,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --tune: never touch the kernel cmdline")
     p.add_argument("--tune-status", action="store_true",
                    help="report the realtime tuning (offline; --json for machines)")
+    p.add_argument("--defaults", action="store_true",
+                   help="apply the REAPER studio defaults once per version and install "
+                        "NIRUX Auto Color (--yes: no questions; exit 75 while REAPER runs)")
+    p.add_argument("--defaults-status", action="store_true",
+                   help="report the studio defaults (offline; --json for machines)")
+    p.add_argument("--autocolor", action="store_true",
+                   help="install or update NIRUX Auto Color in REAPER")
+    p.add_argument("--autocolor-refresh", action="store_true",
+                   help="update NIRUX Auto Color where it is installed (quiet)")
+    p.add_argument("--autocolor-remove", action="store_true",
+                   help="remove NIRUX Auto Color (track colours stay)")
     p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
                    help="build and install a theme: noir, noir-default, or auto")
     p.add_argument("--themes", action="store_true",
@@ -1624,6 +1806,16 @@ def main(argv: list[str] | None = None) -> int:
         return action_full_setup(distro)
     if args.tune_status:
         return action_tune_status(json_out=args.json)
+    if args.defaults_status:
+        return action_defaults_status(json_out=args.json)
+    if args.defaults:
+        return action_defaults(yes=args.yes, json_out=args.json)
+    if args.autocolor_refresh:
+        return action_autocolor(refresh_only=True)
+    if args.autocolor:
+        return action_autocolor()
+    if args.autocolor_remove:
+        return action_autocolor_remove()
     if args.tune:
         return action_tune(distro, yes=args.yes, kernel=args.kernel,
                            no_kernel=args.no_kernel, json_out=args.json)
