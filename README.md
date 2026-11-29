@@ -425,7 +425,8 @@ makes `SONG/SONG.RPP`; an imported WAV is copied to `SONG/Audio/`, a
 recording lands there too; a render with the default settings lands in
 `SONG/Renders/`; the timestamped `.rpp-bak` files and the auto-save land in
 `SONG/Backups/` (a relative `autosavedir` is relative to the project folder),
-with no `AutoSaves/` folder; peak files go to `_Peaks`. Last, a `reaper.ini`
+with no `AutoSaves/` folder; peak files go to `_Peaks`, and a recording in a
+project that was never saved goes to `_Unsaved`. Last, a `reaper.ini`
 that REAPER itself wrote (lowercase `[reaper]`, with an audio device, a MIDI
 input, `linux_audio_*` settings and paths) went through `--defaults --yes`
 and a REAPER start and clean quit: every one of those settings was still
