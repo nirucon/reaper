@@ -1273,6 +1273,8 @@ def _status_rows(distro: core.Distro, info: dict, auto: str | None) -> list[tupl
         st = studio.status(VERSION)
         if not st["dirs"]:
             rows.append(("Studio defaults", "start REAPER once first", "info"))
+        elif st["errors"]:
+            rows.append(("Studio defaults", "left alone: " + "; ".join(st["errors"]), "warn"))
         elif st["pending"]:
             rows.append(("Studio defaults", f"version {st['defaults_version']} not applied yet", "warn"))
         else:
@@ -1565,6 +1567,8 @@ def action_defaults_status(*, json_out: bool = False) -> int:
         print()
         tui.kv("Configuration", d["path"])
         tui.kv("Applied", f"version {d['applied']}" if d["applied"] else "not yet")
+        if d["error"]:
+            tui.warn(f"left alone: {d['error']}")
         if d["pending"]:
             tui.kv("Pending", ", ".join(d["pending"]))
         tui.kv("NIRUX Auto Color", ("installed" if d["autocolor_installed"] else "not installed")
@@ -1612,6 +1616,8 @@ def action_defaults(*, yes: bool = False, json_out: bool = False) -> int:
             for line in lines:
                 print(f"      - {line}")
             anything = anything or bool(lines) or plan.due
+            if plan.error:
+                tui.warn(f"This configuration is left alone: {plan.error}")
         print()
         tui.dim("Each defaults version is applied once; what you change in REAPER afterwards stays.")
         if running:
