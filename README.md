@@ -23,12 +23,17 @@ and change. There is no warranty; you run it at your own risk.
   tarball installs, so REAPER shows up in the launcher and on `PATH`.
 - Checks and tunes the audio environment for realtime work on all three
   distros (`--tune`, see below).
+- Sets a few studio defaults in REAPER once (no looping of new MIDI and
+  imported items, auto-save every 5 minutes, recordings as 24-bit WAV in a
+  `Media` folder) and installs NIRUX Auto Color, which colours tracks by a
+  short name prefix (`--defaults`, see below).
 - Optionally checks for updates once a day, on its own.
 
 ## Install
 
 On NIRUX: `nirux extras install reaper-suite` (NIRUX then runs the realtime
-tuning once per tuning version during its updates). Anywhere else:
+tuning once per tuning version, and the studio defaults once per defaults
+version, during its updates). Anywhere else:
 
 ```sh
 git clone https://github.com/nirucon/reaper
@@ -85,6 +90,10 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --audio-optimize` | Apply the audio optimisations (asks first) |
 | `reaper-suite --tune` | Apply the realtime tuning (`--yes`: no questions; `--kernel`: kernel options too) |
 | `reaper-suite --tune-status` | The realtime tuning status, offline (`--json` for programs) |
+| `reaper-suite --defaults` | Apply the REAPER studio defaults and install NIRUX Auto Color (`--yes`: no questions) |
+| `reaper-suite --defaults-status` | Which studio defaults are applied, offline (`--json` for programs) |
+| `reaper-suite --autocolor` | Install or update NIRUX Auto Color only |
+| `reaper-suite --autocolor-remove` | Remove NIRUX Auto Color (the colours on your tracks stay) |
 | `reaper-suite --setup` | Full guided setup: everything above, step by step |
 | `reaper-suite --autoupdate` | Quiet update run, for a timer |
 | `reaper-suite --enable-autoupdate` | Turn on the daily update check |
@@ -321,6 +330,132 @@ an update) never touches the bootloader.
 | Governor | power-profiles-daemon, else a systemd service | power-profiles-daemon, else a systemd service | power-profiles-daemon, else a runit service |
 | Bootloader | GRUB or systemd-boot | GRUB | GRUB |
 
+## Studio defaults and NIRUX Auto Color
+
+```sh
+reaper-suite --defaults                   # in a terminal: shows every change, then asks
+reaper-suite --defaults --yes             # no questions (what NIRUX runs)
+reaper-suite --defaults-status --json     # applied version, what is pending, REAPER running
+```
+
+`--defaults` does two things in every REAPER configuration it finds
+(`~/.config/REAPER` for packages and `/opt` installs, `~/.local/opt/reaper`
+for the portable tarball install, both when both have a `reaper.ini`):
+
+1. It writes the studio defaults into `reaper.ini`, once per defaults version.
+2. It installs NIRUX Auto Color into `Scripts/NIRUX/` and starts it with REAPER.
+
+### The defaults (version 1)
+
+REAPER rewrites `reaper.ini` when it exits, so the defaults are only written
+while REAPER is closed. With REAPER running, `--defaults --yes` writes nothing
+at all and exits with **75**, so a program can try again later; with no
+`reaper.ini` yet (REAPER never started) it exits with **76**. 0 means applied
+(or nothing left to do), 1 that something failed.
+
+Only these keys change, bit by bit where a key is a bit field; every other line
+of the file stays as it is. `reaper.ini` is copied to
+`reaper.ini.reaper-suite-defaults-v1.bak` first.
+
+| Setting | `reaper.ini` key | Change |
+| --- | --- | --- |
+| Loop source off for new MIDI items | `loopnewitems` | clear bit 2 |
+| Loop source off for new imported items | `loopnewitems` | clear bit 4 |
+| Timestamped `.rpp-bak` backups | `saveopts` | set bits 1 and 16 |
+| ... instead of one large `.rpp-bak` with every version | `saveundostatesproj` | clear bit 512 |
+| Auto-save to a timestamped file in the project folder (`AutoSaves/`) | `saveopts` | set bit 4 |
+| Auto-save every 5 minutes | `autosaveint` | `5` |
+| Recordings into the project's `Media` folder | `projdefrecpath` | `Media` |
+| Recording format WAV 24-bit, nothing else | `reccfg` (and `reccfg_sz`) | `65766177180001CC` (and `7`) |
+| SWS auto colour for tracks off | `AutoColorEnable` in `sws-autocoloricon.ini` | `0` |
+
+The other bits of `loopnewitems` stay: 8 is recorded items, 16 the loopable
+auto-punch section, 32 glued items. The SWS edit leaves the marker and region
+auto colouring (`AutoColorMarkerEnable`, `AutoColorRegionEnable`) and all your
+SWS rules alone; that file is backed up the same way. REAPER leaves out keys
+that have their default value, so a missing key counts as REAPER's own default
+(`loopnewitems` 14, `saveopts` 12977, `autosaveint` 15, `projdefrecpath`
+`Media`, `reccfg` WAV 24-bit). The media path and the recording format are
+project settings: they apply to new projects, and an existing project keeps
+its own.
+
+How the keys were found: in an isolated REAPER 7.86 (portable, fresh
+`reaper.ini`, no personal configuration), each checkbox and field was changed
+in REAPER's own Preferences and Project Settings windows and the resulting
+`reaper.ini` diffed after Apply (Preferences: Project, Item Loop Defaults and
+Backups; Project Settings: Media, "Save as default project settings"). Then
+the keys were written by reaper-suite and checked in REAPER:
+`get_config_var_string` returns the new values, a MIDI item made with "Insert
+new MIDI item" and an imported WAV both have `B_LOOPSRC` 0 (1 without the
+defaults), and a new project is saved with `RECORD_PATH "Media"` and a WAV
+24-bit `RECORD_CFG`.
+
+**Once means once.** The applied version is recorded per configuration in
+`~/.local/state/reaper-suite/studio-defaults.json`. When you change one of
+these settings in REAPER afterwards, no later run puts it back. A later
+defaults version only applies the keys that are new in it.
+
+### NIRUX Auto Color
+
+A ReaScript that colours tracks by a short prefix in the track name: a letter
+(or a few) at the start, then `:`, `-` or a space. `D: Snare`, `D Tom`,
+`D-hihat` and `d: kick` are drums; `Drone` and `Delay` are not.
+
+| Prefix | Group | Colour |
+| --- | --- | --- |
+| `D` | Drums | warm gold `#C49A3C` |
+| `P` | Percussion | straw `#CCC882` |
+| `S` | Synths | muted purple `#8063A8` |
+| `B` | Bass | brown `#8F5E3E` |
+| `G` | Guitars | muted red `#AC4A40` |
+| `V` | Vocals | steel blue `#4F75A6` |
+| `K` | Keys | muted green `#5F8F5A` |
+| `F`, `FX` | FX and returns | slate grey `#737D87` |
+
+- Every track of a group gets its own shade of the colour (small lightness
+  steps, by track order in the group), so Kick, Snare and Tom are told apart
+  but belong together.
+- A track without a prefix of its own inside a folder with a prefix (`D:
+  Drums`) belongs to that folder's group (the nearest prefixed folder above).
+- A colour you set by hand is never changed. The script only colours tracks
+  that have no colour of their own, or whose colour is still the one it set
+  itself (it remembers that in the track). Renaming `D: x` to `S: x`
+  recolours the track; removing the prefix takes the colour away again, but
+  only when it is still the script's colour.
+- It runs in the background and does nothing until the project changes (or
+  you switch project tabs). Automatic colouring makes no undo points, so
+  your undo history stays yours.
+
+Two actions appear in the action list:
+
+- **Script: NIRUX - Auto Color (toggle).lua**: turns the automatic colouring
+  on or off. The choice is remembered, and the action shows as on or off
+  (on a toolbar button too).
+- **Script: NIRUX - Recolour all tracks now.lua**: colours every track at
+  once, as a single undo point, also while the automatic colouring is off.
+
+The rules are in `Scripts/NIRUX/nirux-autocolor.ini` in the REAPER resource
+folder, one line per group:
+
+```ini
+D = #C49A3C  Drums
+F, FX = #737D87  FX and returns
+```
+
+The file is written once and is yours: reaper-suite never overwrites it, and
+changes apply within a few seconds. Auto Color starts with REAPER from a
+clearly marked block at the end of `Scripts/__startup.lua`; anything else in
+that file stays as it is. Updates of reaper-suite (`install.sh`,
+`--self-update`) bring an installed Auto Color up to date.
+
+SWS has its own track auto colour, which would fight this one, so the
+defaults turn SWS's track colouring off (markers and regions keep using SWS).
+
+`reaper-suite --autocolor-remove` (also run by `./uninstall.sh`) removes the
+scripts, the block in `__startup.lua` and the two actions; a rules file you
+edited stays. **The colours already on your tracks stay, and so do the studio
+defaults in `reaper.ini`.**
+
 ## Backup and restore
 
 Your REAPER setup can be archived and moved between machines. Backups are
@@ -457,7 +592,9 @@ sudo usermod -aG audio "$USER"          # then log out and back in
 ## Uninstall
 
 `./uninstall.sh` (or `nirux extras uninstall reaper-suite`) removes the command, its
-modules, the menu entry and the daily check; `--purge` also removes
+modules, the menu entry, the daily check and NIRUX Auto Color (its scripts
+and its block in `__startup.lua`; the colours on your tracks and the studio
+defaults in `reaper.ini` stay, as REAPER settings of your own); `--purge` also removes
 reaper-suite's own settings, state and cache. By hand:
 
 ```sh
