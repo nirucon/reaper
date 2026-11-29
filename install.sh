@@ -28,7 +28,12 @@ mkdir -p "${BIN_DIR}" "${SHARE_DIR}" "${APPLICATIONS}"
 install -m 0644 "${SOURCE_DIR}/scripts/reaperlib.py" "${SHARE_DIR}/reaperlib.py"
 install -m 0644 "${SOURCE_DIR}/scripts/reaperprofiles.py" "${SHARE_DIR}/reaperprofiles.py"
 install -m 0644 "${SOURCE_DIR}/scripts/reapertui.py" "${SHARE_DIR}/reapertui.py"
+install -m 0644 "${SOURCE_DIR}/scripts/reaperstudio.py" "${SHARE_DIR}/reaperstudio.py"
 install -m 0755 "${SOURCE_DIR}/scripts/reaper-suite.py" "${SHARE_DIR}/reaper-suite.py"
+mkdir -p "${SHARE_DIR}/lua"
+for f in "${SOURCE_DIR}"/scripts/lua/*.lua; do
+  install -m 0644 "${f}" "${SHARE_DIR}/lua/$(basename -- "${f}")"
+done
 
 # The launcher is a thin wrapper: it finds the modules next to itself.
 cat > "${BIN_DIR}/reaper-suite" <<EOF
@@ -49,6 +54,10 @@ Categories=System;PackageManager;Audio;
 Keywords=reaper;sws;reapack;daw;install;update;
 EOF
 chmod 0644 "${APPLICATIONS}/reaper-suite.desktop"
+
+# An installed NIRUX Auto Color gets the new scripts too; nothing is added to
+# a REAPER that does not have it yet (that is `reaper-suite --defaults`).
+python3 "${SHARE_DIR}/reaper-suite.py" --autocolor-refresh </dev/null >/dev/null 2>&1 || true
 
 if command -v update-desktop-database >/dev/null; then
   update-desktop-database "${APPLICATIONS}" 2>/dev/null || true
