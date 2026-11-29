@@ -28,7 +28,7 @@ import reaperlib as core  # noqa: E402
 import reaperprofiles as profiles  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
@@ -126,6 +126,7 @@ def action_check(distro: core.Distro, *, json_out: bool = False,
                 } for t in TOOLS
             },
             "license": core.license_installed(prefix),
+            "tuning": core.tune_status(VERSION),
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -1436,6 +1437,83 @@ def show_audio_checks(*, allow_fix: bool = True) -> None:
         tui.info("Nothing to change.")
 
 
+def action_tune_status(*, json_out: bool = False) -> int:
+    """The realtime tuning, without the network: for NIRUSETTINGS and NIRUX."""
+    status = core.tune_status(VERSION)
+    if json_out:
+        import json
+        print(json.dumps(status, indent=2))
+        return 0
+    rt = status["realtime"]
+    tui.header("Realtime audio")
+    via = {"limits": "yes, from the limits", "rtkit": "PipeWire only, through rtkit",
+           "none": "no"}[rt["via"]]
+    tui.kv("Realtime now", via)
+    tui.kv("rtprio / memlock", f"{rt['rtprio']} / "
+           f"{'unlimited' if rt['memlock_kib'] == -1 else str(rt['memlock_kib']) + ' KiB'}")
+    print()
+    for item in status["items"]:
+        mark = tui.C.green("+") if item["ok"] else tui.C.yellow("!")
+        print(f"  {mark} {item['label']:<30} {item['detail']}")
+    print()
+    if status["needs_relogin"]:
+        tui.info("Log out and in once to get what is already set up.")
+    if status["needs_reboot"]:
+        tui.info("Restart the computer for the kernel options.")
+    if any(i["fixable"] for i in status["items"]):
+        tui.dim("Run 'reaper-suite --tune' to apply the tuning.")
+    return 0
+
+
+def action_tune(distro: core.Distro, *, yes: bool = False, kernel: bool = False,
+                no_kernel: bool = False, json_out: bool = False) -> int:
+    """Apply the realtime tuning. With --yes nothing is asked: sudo uses
+    SUDO_ASKPASS when set (NIRUX), otherwise only a cached credential, and
+    the bootloader is left alone unless --kernel is given."""
+    interactive = not yes and sys.stdin.isatty()
+    if interactive:
+        tui.header("Realtime audio tuning")
+        findings = [f for f in core.audio_diagnostics() if not f.ok and f.fixable]
+        kernel_items = [f for f in findings if f.key in ("threadirqs", "preempt")]
+        for f in findings:
+            if f.key not in ("threadirqs", "preempt"):
+                print(f"      - {f.label}: {f.action}")
+        if not findings:
+            tui.ok("Everything reaper-suite tunes is already in place.")
+        if kernel_items and not no_kernel and not kernel:
+            print()
+            tui.info("The kernel options " + ", ".join(f.label.split(' (')[0] for f in kernel_items)
+                     + " go into the bootloader (with a backup; put back if the update fails).")
+            kernel = tui.confirm("Add them to the kernel command line too?", default=True)
+    if no_kernel:
+        kernel = False
+    res = core.tune(distro, kernel=kernel, ops=core.SystemOps(interactive=interactive),
+                    version=VERSION)
+    if json_out:
+        import json
+        print(json.dumps({"ok": res.ok, "done": res.done, "failed": res.failed,
+                          "skipped": res.skipped, "notes": res.notes,
+                          "needs_relogin": res.needs_relogin,
+                          "needs_reboot": res.needs_reboot,
+                          "tuning_version": core.TUNING_VERSION}, indent=2))
+        return 0 if res.ok else 1
+    for line in res.done:
+        tui.ok(line)
+    for line in res.skipped:
+        tui.dim(f"  {line}")
+    for line in res.notes:
+        tui.warn(line)
+    for line in res.failed:
+        tui.warn(f"could not: {line}")
+    if res.needs_relogin:
+        tui.info("Log out and back in once for the group and limits to take effect.")
+    if res.needs_reboot:
+        tui.info("Restart the computer for the kernel options.")
+    if not res.done and res.ok:
+        tui.ok("Realtime tuning already in place.")
+    return 0 if res.ok else 1
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -1478,7 +1556,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--machine-save", metavar="FILE", help="save this machine's audio/MIDI settings")
     p.add_argument("--profile-preview", metavar="FILE", help="show profile changes without applying")
     p.add_argument("--profile-apply", metavar="FILE", help="apply a reviewed profile, with rollback copy")
-    p.add_argument("--yes", action="store_true", help="apply a profile non-interactively")
+    p.add_argument("--yes", action="store_true",
+                   help="no questions: with --profile-apply or --tune")
+    p.add_argument("--tune", action="store_true",
+                   help="apply the realtime audio tuning (idempotent; asks for sudo)")
+    p.add_argument("--kernel", action="store_true",
+                   help="with --tune --yes: also add threadirqs and preempt=full to the kernel cmdline")
+    p.add_argument("--no-kernel", action="store_true",
+                   help="with --tune: never touch the kernel cmdline")
+    p.add_argument("--tune-status", action="store_true",
+                   help="report the realtime tuning (offline; --json for machines)")
     p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
                    help="build and install a theme: noir, noir-default, or auto")
     p.add_argument("--themes", action="store_true",
@@ -1535,6 +1622,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.setup:
         return action_full_setup(distro)
+    if args.tune_status:
+        return action_tune_status(json_out=args.json)
+    if args.tune:
+        return action_tune(distro, yes=args.yes, kernel=args.kernel,
+                           no_kernel=args.no_kernel, json_out=args.json)
     if args.audio_optimize:
         done, failed = core.optimize_audio(distro)
         for line in done:

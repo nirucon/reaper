@@ -1407,16 +1407,48 @@ def audio_checks() -> list[AudioCheck]:
 # Audio system diagnostics and optimisation
 # --------------------------------------------------------------------------
 
+# Bump TUNING_VERSION whenever tune() starts doing something new, so NIRUX
+# (which runs `reaper-suite --tune --yes` once per version) applies it again.
+TUNING_VERSION = 1
+
+
+def system_root() -> Path:
+    """The system root everything below reads and writes ("/" in real use).
+
+    REAPER_SUITE_ROOT points it at a temporary tree, which is how the tests
+    exercise the tuning without touching the machine they run on.
+    """
+    return Path(os.environ.get("REAPER_SUITE_ROOT") or "/")
+
+
+def rp(path: str | Path) -> Path:
+    """An absolute system path under system_root()."""
+    root = system_root()
+    text = str(path)
+    if str(root) == "/":
+        return Path(text)
+    return root / text.lstrip("/")
+
+
 LIMITS_FILE = Path("/etc/security/limits.d/99-reaper-suite.conf")
+SYSCTL_FILE = Path("/etc/sysctl.d/99-reaper-suite.conf")
+USB_AUDIO_RULE = Path("/etc/udev/rules.d/90-reaper-suite-usb-audio.rules")
 PIPEWIRE_USER_CONF = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
+PIPEWIRE_DAW_FILE = "99-reaper-daw.conf"
 WIREPLUMBER_USER_CONF = Path.home() / ".config" / "wireplumber" / "wireplumber.conf.d"
 GOVERNOR_SERVICE_SYSTEMD = Path("/etc/systemd/system/cpu-performance.service")
 REAPER_GOVERNOR_UNIT = Path("/etc/systemd/system/reaper-performance.service")
+REAPER_GOVERNOR_SCRIPT = Path("/usr/local/libexec/reaper-suite-governor")
+TUNING_STATE = "tuning.json"
 
 # Persistent kernel-command-line targets, per bootloader.
 GRUB_DEFAULT_FILE = Path("/etc/default/grub")
 GRUB_CFG = Path("/boot/grub/grub.cfg")
-SYSTEMD_BOOT_ENTRIES = Path("/boot/loader/entries")
+SYSTEMD_BOOT_DIRS = (Path("/boot/loader/entries"), Path("/efi/loader/entries"),
+                     Path("/boot/efi/loader/entries"))
+SYSTEMD_BOOT_ENTRIES = SYSTEMD_BOOT_DIRS[0]
+KERNEL_CMDLINE_FILE = Path("/etc/kernel/cmdline")
+KERNEL_TOKENS = ("threadirqs", "preempt=full")
 
 # Governor services that are not necessarily ours but already keep the CPU at
 # performance. If one of these exists we leave it alone instead of adding ours.
@@ -1424,37 +1456,110 @@ KNOWN_GOVERNOR_UNITS = ("cpu-performance.service", "reaper-performance.service",
                         "nirupi-performance.service")
 KNOWN_GOVERNOR_RUNIT = ("reaper-governor", "cpu-performance")
 
-# DAW-friendly PipeWire defaults. 48 kHz / 44.1 kHz are the common rates; the
-# low quantum keeps round-trip latency down without starving the CPU.
-PIPEWIRE_DAW_CONF = """# Written by reaper-suite: low-latency profile for REAPER.
+# The groups that carry realtime rights, best first. `realtime` comes from
+# Arch's realtime-privileges package (or a hand-made group); `audio` exists on
+# every supported distro and is the one this tool configures.
+RT_GROUPS = ("realtime", "audio", "pipewire", "_pipewire", "jack")
+RTPRIO_WANTED = 95
+RTPRIO_MINIMUM = 50          # PipeWire asks for 88 and clamps to the limit
+MEMLOCK_MINIMUM_KIB = 262144  # 256 MiB, or unlimited
+
+LIMITS_CONTENT = (
+    "# Written by reaper-suite: real-time scheduling for audio work.\n"
+    "# Lets members of 'audio' (and 'realtime') run REAPER and PipeWire at\n"
+    "# real-time priority with locked memory, which keeps a recording\n"
+    "# glitch-free under load. pam_limits applies it at the next login.\n"
+    "@audio     -  rtprio     95\n"
+    "@audio     -  memlock    unlimited\n"
+    "@audio     -  nice       -19\n"
+    "@realtime  -  rtprio     95\n"
+    "@realtime  -  memlock    unlimited\n"
+    "@realtime  -  nice       -19\n"
+)
+
+SYSCTL_CONTENT = "# Written by reaper-suite: swap less eagerly while recording.\nvm.swappiness = 10\n"
+
+# USB audio interfaces must never autosuspend: a sleeping interface clicks,
+# drops out or comes back as a new device in the middle of a take. The rule is
+# always on, because a device that streams audio is not idle anyway; only an
+# idle audio interface (or a webcam microphone) loses its autosuspend.
+USB_AUDIO_RULE_CONTENT = (
+    "# Written by reaper-suite: keep USB audio interfaces awake (no autosuspend).\n"
+    "# Matches every USB interface of the audio class (01) and switches runtime\n"
+    "# power management of its device to \"on\". Remove this file to undo.\n"
+    'ACTION=="add|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", '
+    'ATTR{bInterfaceClass}=="01", '
+    "RUN+=\"/bin/sh -c 'echo on > /sys%p/../power/control'\"\n"
+)
+
+# DAW-friendly PipeWire defaults. The default quantum stays at PipeWire's own
+# 1024, so a machine that is not recording keeps its battery life and wakes up
+# less; NIRUWM's studio mode forces the small buffer (256) only while it is on.
+# The profile adds what a DAW needs at all times: the usual sample rates, so a
+# 44.1 kHz project is not resampled, and a low minimum quantum.
+PIPEWIRE_DAW_CONF = """# Written by reaper-suite: PipeWire profile for REAPER.
+# The quantum stays 1024 until something asks for less (NIRUWM studio mode
+# forces 256 while it is on; REAPER via JACK asks for its own buffer size).
 context.properties = {
     default.clock.rate          = 48000
     default.clock.allowed-rates = [ 44100 48000 88200 96000 ]
-    default.clock.quantum       = 256
+    default.clock.quantum       = 1024
     default.clock.min-quantum   = 32
     default.clock.max-quantum   = 2048
 }
 """
 
+# The profile reaper-suite 1.0 wrote (quantum 256 all the time); it is ours, so
+# --tune replaces it with the profile above.
+_OLD_PIPEWIRE_MARK = "# Written by reaper-suite: low-latency profile for REAPER."
+
+PAM_LOGIN_SERVICES = ("greetd", "login", "lightdm", "sddm", "ly", "gdm-password")
+PAM_DIRS = ("/etc/pam.d", "/usr/lib/pam.d")
+
+
+# ---- reading the system ---------------------------------------------------
+
+def _read(path: str | Path) -> str:
+    try:
+        return rp(path).read_text(errors="replace")
+    except OSError:
+        return ""
+
 
 def read_limits() -> str:
     """Everything in limits.conf and limits.d, concatenated."""
-    text = ""
-    try:
-        text += Path("/etc/security/limits.conf").read_text(errors="replace")
-    except OSError:
-        pass
-    limits_dir = Path("/etc/security/limits.d")
-    if limits_dir.exists():
+    text = _read("/etc/security/limits.conf")
+    limits_dir = rp("/etc/security/limits.d")
+    if limits_dir.is_dir():
         for f in sorted(limits_dir.glob("*.conf")):
             try:
-                text += f.read_text(errors="replace")
+                text += f.read_text(errors="replace") + "\n"
             except OSError:
                 pass
     return text
 
 
+def limits_rules() -> list[tuple[str, str, str, str]]:
+    """(domain, type, item, value) of every rule pam_limits reads."""
+    rules = []
+    for line in read_limits().splitlines():
+        line = line.split("#", 1)[0].strip()
+        parts = line.split()
+        if len(parts) >= 4:
+            rules.append((parts[0], parts[1], parts[2].lower(), parts[3]))
+    return rules
+
+
+def user_name() -> str:
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        return os.environ.get("USER", "")
+
+
 def user_groups() -> set[str]:
+    """The groups of this process: what the running session really has."""
     try:
         import grp
         return {grp.getgrgid(g).gr_name for g in os.getgroups()}
@@ -1462,14 +1567,241 @@ def user_groups() -> set[str]:
         return set()
 
 
+def group_exists(name: str) -> bool:
+    return any(line.split(":", 1)[0] == name for line in _read("/etc/group").splitlines())
+
+
+def configured_groups(user: str | None = None) -> set[str]:
+    """The groups /etc/group gives the user: what the next login will have."""
+    user = user or user_name()
+    groups = set()
+    for line in _read("/etc/group").splitlines():
+        fields = line.split(":")
+        if len(fields) >= 4 and user in fields[3].split(","):
+            groups.add(fields[0])
+    return groups
+
+
+def _limit_value(value: str) -> int:
+    """A limits.conf value: -1 for unlimited."""
+    if value.lower() in ("unlimited", "infinity", "-1"):
+        return -1
+    try:
+        return int(value)
+    except ValueError:
+        return 0
+
+
+def configured_limits(user: str | None = None, groups: set[str] | None = None) -> dict:
+    """The rtprio and memlock the next login gets, from the rules that apply.
+
+    A later file wins over an earlier one for the same item, as in pam_limits;
+    for simplicity the best value of any matching rule is taken, since the
+    question is only whether realtime is granted at all.
+    """
+    user = user or user_name()
+    groups = configured_groups(user) if groups is None else groups
+    best = {"rtprio": 0, "memlock": 0, "rules": []}
+    for domain, kind, item, value in limits_rules():
+        if kind not in ("-", "soft", "hard"):
+            continue
+        if domain.startswith("@"):
+            applies = domain[1:] in groups
+        else:
+            applies = domain in (user, "*")
+        if not applies or item not in ("rtprio", "memlock"):
+            continue
+        number = _limit_value(value)
+        best["rules"].append(f"{domain} {item} {value}")
+        if item == "rtprio":
+            best["rtprio"] = max(best["rtprio"], number if number >= 0 else 99)
+        else:
+            current = best["memlock"]
+            best["memlock"] = -1 if -1 in (current, number) else max(current, number)
+    return best
+
+
+def _memlock_ok(kib: int) -> bool:
+    return kib == -1 or kib >= MEMLOCK_MINIMUM_KIB
+
+
+def is_rtprio_configured() -> bool:
+    """True when the user's groups get rtprio and enough memlock somewhere."""
+    lim = configured_limits()
+    return lim["rtprio"] >= RTPRIO_MINIMUM and _memlock_ok(lim["memlock"])
+
+
+def session_rlimits() -> tuple[int, int]:
+    """(RLIMIT_RTPRIO, RLIMIT_MEMLOCK in KiB, -1 unlimited) of this process.
+
+    A program started from this session (REAPER from the launcher, NIRUSETTINGS)
+    has the same limits, so this is what REAPER gets right now.
+    """
+    try:
+        import resource
+        rt = resource.getrlimit(resource.RLIMIT_RTPRIO)[0]
+        ml = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+        rt = 99 if rt == resource.RLIM_INFINITY else int(rt)
+        ml = -1 if ml == resource.RLIM_INFINITY else int(ml) // 1024
+        return rt, ml
+    except (ImportError, ValueError, OSError, AttributeError):
+        return 0, 0
+
+
+def _proc_uid(pid_dir: Path) -> int | None:
+    try:
+        for line in (pid_dir / "status").read_text().splitlines():
+            if line.startswith("Uid:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def processes(comm: str, *, mine: bool = True) -> list[Path]:
+    """The /proc directories of processes named `comm` (this user's by default)."""
+    found = []
+    proc = rp("/proc")
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return found
+    uid = os.getuid()
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "comm").read_text().strip() != comm:
+                continue
+        except OSError:
+            continue
+        if mine and _proc_uid(entry) != uid:
+            continue
+        found.append(entry)
+    return sorted(found, key=lambda p: int(p.name))
+
+
+def thread_policies(pid_dir: Path) -> list[tuple[str, int, int]]:
+    """(name, policy, rt priority) for every thread of a process.
+
+    The fields are read after the last ')' of stat, so a thread name with
+    spaces in it cannot shift them. Policy 1 is SCHED_FIFO, 2 SCHED_RR.
+    """
+    out = []
+    try:
+        tasks = list((pid_dir / "task").iterdir())
+    except OSError:
+        return out
+    for task in tasks:
+        try:
+            stat = (task / "stat").read_text()
+            name = (task / "comm").read_text().strip()
+        except OSError:
+            continue
+        rest = stat.rsplit(")", 1)[-1].split()
+        # rest[0] is field 3 (state): rt_priority is field 40, policy 41.
+        try:
+            out.append((name, int(rest[38]), int(rest[37])))
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def pipewire_realtime() -> bool | None:
+    """Whether this user's PipeWire runs a realtime thread (None: not running)."""
+    pids = processes("pipewire")
+    if not pids:
+        return None
+    return any(policy in (1, 2) for pid in pids for _, policy, _ in thread_policies(pid))
+
+
+RTKIT_BINARIES = ("/usr/libexec/rtkit-daemon", "/usr/lib/rtkit-daemon",
+                  "/usr/lib/rtkit/rtkit-daemon", "/usr/libexec/rtkit/rtkit-daemon")
+
+
+def rtkit_installed() -> bool:
+    return any(rp(p).exists() for p in RTKIT_BINARIES)
+
+
+def rtkit_running() -> bool:
+    return bool(processes("rtkit-daemon", mine=False))
+
+
+def _pam_text(service: str) -> str | None:
+    for base in PAM_DIRS:
+        path = rp(f"{base}/{service}")
+        if path.is_file():
+            try:
+                return path.read_text(errors="replace")
+            except OSError:
+                return None
+    return None
+
+
+def pam_has_limits(service: str, _seen: set[str] | None = None) -> bool | None:
+    """Whether a PAM service runs pam_limits in its session (None: no such file).
+
+    Follows `include`, `substack` and Debian's `@include`.
+    """
+    seen = _seen if _seen is not None else set()
+    if service in seen:
+        return False
+    seen.add(service)
+    text = _pam_text(service)
+    if text is None:
+        return None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("@include"):
+            parts = line.split()
+            if len(parts) > 1 and pam_has_limits(parts[1], seen):
+                return True
+            continue
+        parts = line.split()
+        kind = parts[0].lstrip("-")
+        if kind != "session" or len(parts) < 3:
+            continue
+        control = parts[1]
+        if control.startswith("["):
+            # [success=ok ...] controls: the module follows the bracket.
+            rest = line.split("]", 1)[-1].split()
+            module = rest[0] if rest else ""
+        else:
+            module = parts[2]
+        if control in ("include", "substack"):
+            if pam_has_limits(module, seen):
+                return True
+            continue
+        if module.endswith("pam_limits.so"):
+            return True
+    return False
+
+
+def pam_limits_status() -> tuple[bool, str]:
+    """pam_limits in every graphical and console login service that exists."""
+    present, missing = [], []
+    for service in PAM_LOGIN_SERVICES:
+        state = pam_has_limits(service)
+        if state is None:
+            continue
+        (present if state else missing).append(service)
+    if missing:
+        return False, f"no pam_limits for: {', '.join(missing)}"
+    if present:
+        return True, f"active for {', '.join(present)}"
+    return True, "no login services found to check"
+
+
 def is_laptop() -> bool:
     """A machine with a battery is treated as a laptop."""
-    ps = Path("/sys/class/power_supply")
+    ps = rp("/sys/class/power_supply")
     if ps.exists():
         for entry in ps.iterdir():
             if entry.name.upper().startswith("BAT"):
                 return True
-    chassis = Path("/sys/class/dmi/id/chassis_type")
+    chassis = rp("/sys/class/dmi/id/chassis_type")
     if chassis.exists():
         try:
             ctype = int(chassis.read_text().strip())
@@ -1483,38 +1815,50 @@ def is_laptop() -> bool:
     return False
 
 
+def init_system() -> str:
+    comm = _read("/proc/1/comm").strip()
+    if comm in ("systemd", "runit", "openrc-init", "init"):
+        return "runit" if comm == "runit" else comm
+    if rp("/run/systemd/system").is_dir():
+        return "systemd"
+    if rp("/etc/runit").is_dir():
+        return "runit"
+    return comm or "unknown"
+
+
 def cpu_governor() -> str:
-    try:
-        return Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
-    except OSError:
-        return ""
+    return _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").strip()
 
 
 def cpu_governors_available() -> list[str]:
-    try:
-        return Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors").read_text().split()
-    except OSError:
-        return []
+    return _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors").split()
 
 
 def cpu_model() -> tuple[str, int]:
     model = ""
-    try:
-        for line in Path("/proc/cpuinfo").read_text(errors="replace").splitlines():
-            if line.startswith("model name"):
-                model = line.split(":", 1)[1].strip()
-                break
-    except OSError:
-        pass
+    for line in _read("/proc/cpuinfo").splitlines():
+        if line.startswith("model name"):
+            model = line.split(":", 1)[1].strip()
+            break
     return model, os.cpu_count() or 1
+
+
+def power_profile_manager() -> str | None:
+    """power-profiles-daemon or tuned: then NIRUWM's studio mode picks the
+    profile while it is on, and no governor service of ours is wanted."""
+    if have("powerprofilesctl"):
+        return "power-profiles-daemon"
+    if have("tuned-adm"):
+        return "tuned"
+    return None
 
 
 def existing_daw_pipewire_conf() -> Path | None:
     """Any existing PipeWire profile that already sets a DAW-style quantum."""
-    for d in (PIPEWIRE_USER_CONF, Path("/etc/pipewire/pipewire.conf.d")):
+    for d in (PIPEWIRE_USER_CONF, rp("/etc/pipewire/pipewire.conf.d")):
         if not d.exists():
             continue
-        for f in d.glob("*.conf"):
+        for f in sorted(d.glob("*.conf")):
             try:
                 text = f.read_text(errors="replace")
             except OSError:
@@ -1525,29 +1869,55 @@ def existing_daw_pipewire_conf() -> Path | None:
 
 
 def pipewire_conf_present() -> bool:
-    return (PIPEWIRE_USER_CONF / "99-reaper-daw.conf").exists() or bool(existing_daw_pipewire_conf())
+    return (PIPEWIRE_USER_CONF / PIPEWIRE_DAW_FILE).exists() or bool(existing_daw_pipewire_conf())
 
 
-def is_rtprio_configured() -> bool:
-    """True when @audio has both rtprio and memlock set somewhere."""
-    text = read_limits()
-    has_rt = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio\s+\d+", text))
-    has_mem = bool(re.search(r"@?(audio|realtime)\s+-\s+memlock\s+", text))
-    return has_rt and has_mem
+def usb_audio_devices() -> list[dict]:
+    """USB devices with an audio-class interface: name, product, power/control."""
+    base = rp("/sys/bus/usb/devices")
+    seen: dict[str, dict] = {}
+    try:
+        entries = sorted(base.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if ":" not in entry.name:
+            continue
+        try:
+            if (entry / "bInterfaceClass").read_text().strip() != "01":
+                continue
+        except OSError:
+            continue
+        device = entry.name.split(":", 1)[0]
+        if device in seen:
+            continue
+        dev = base / device
+        try:
+            control = (dev / "power" / "control").read_text().strip()
+        except OSError:
+            control = ""
+        try:
+            product = (dev / "product").read_text().strip()
+        except OSError:
+            product = device
+        seen[device] = {"device": device, "product": product, "control": control,
+                        "path": f"/sys/bus/usb/devices/{device}/power/control"}
+    return list(seen.values())
+
+
+def usb_audio_rule_installed() -> bool:
+    return _read(USB_AUDIO_RULE) == USB_AUDIO_RULE_CONTENT
 
 
 def read_kernel_cmdline() -> str:
-    try:
-        return Path("/proc/cmdline").read_text(errors="replace")
-    except OSError:
-        return ""
+    return _read("/proc/cmdline")
 
 
-def cmdline_has(token: str) -> bool:
-    """True when a bare flag or key=value is on the running kernel cmdline."""
+def cmdline_has(token: str, cmdline: str | None = None) -> bool:
+    """True when a bare flag or key=value is on the kernel cmdline."""
     key = token.split("=", 1)[0]
-    return any(f == token or f.split("=", 1)[0] == key
-               for f in read_kernel_cmdline().split())
+    text = read_kernel_cmdline() if cmdline is None else cmdline
+    return any(f == token or f.split("=", 1)[0] == key for f in text.split())
 
 
 def kernel_has_threadirqs() -> bool:
@@ -1558,19 +1928,20 @@ def kernel_config_text() -> str:
     """The compiled config for the running kernel, when the distro ships it."""
     import platform
     release = platform.release()
-    candidates = [Path(f"/boot/config-{release}")]
-    if release:
-        candidates.append(Path(f"/lib/modules/{release}/config"))
-    for path in candidates:
-        try:
-            return path.read_text(errors="replace")
-        except OSError:
-            continue
+    for path in (f"/boot/config-{release}", f"/lib/modules/{release}/config"):
+        text = _read(path)
+        if text:
+            return text
     try:
         import gzip
-        return gzip.decompress(Path("/proc/config.gz").read_bytes()).decode("utf-8", "replace")
+        return gzip.decompress(rp("/proc/config.gz").read_bytes()).decode("utf-8", "replace")
     except (OSError, ValueError):
         return ""
+
+
+def preempt_dynamic() -> bool:
+    """`preempt=full` only does something on a PREEMPT_DYNAMIC kernel."""
+    return "CONFIG_PREEMPT_DYNAMIC=y" in kernel_config_text()
 
 
 def running_preempt_mode() -> str:
@@ -1578,12 +1949,11 @@ def running_preempt_mode() -> str:
     for field in read_kernel_cmdline().split():
         if field.startswith("preempt="):
             return field.split("=", 1)[1].strip()
-    try:
-        value = Path("/sys/kernel/debug/sched/preempt").read_text().strip()
-        if value:
-            return value
-    except OSError:
-        pass
+    value = _read("/sys/kernel/debug/sched/preempt").strip()
+    if value:
+        # "none voluntary (full)" marks the active one in brackets.
+        m = re.search(r"\((\w+)\)", value)
+        return m.group(1) if m else value
     cfg = kernel_config_text()
     if "CONFIG_PREEMPT_RT=y" in cfg:
         return "rt"
@@ -1600,99 +1970,70 @@ def preempt_is_full() -> bool:
     return running_preempt_mode() in ("full", "rt")
 
 
+def systemd_boot_entries_dir() -> Path | None:
+    for d in SYSTEMD_BOOT_DIRS:
+        if rp(d).is_dir() and any(rp(d).glob("*.conf")):
+            return d
+    return None
+
+
 def bootloader() -> str:
     """Which bootloader owns the kernel cmdline: grub, systemd-boot or unknown."""
-    if (GRUB_DEFAULT_FILE.exists() or GRUB_CFG.exists()) \
+    if (rp(GRUB_DEFAULT_FILE).exists() or rp(GRUB_CFG).exists()) \
             and find_program("update-grub", "grub-mkconfig"):
         return "grub"
-    if SYSTEMD_BOOT_ENTRIES.exists() and find_program("bootctl"):
+    if systemd_boot_entries_dir() is not None and find_program("bootctl"):
         return "systemd-boot"
     return "unknown"
 
 
-def _grub_add_tokens(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
-    try:
-        text = GRUB_DEFAULT_FILE.read_text(errors="replace")
-    except OSError as exc:
-        return False, f"cannot read {GRUB_DEFAULT_FILE}: {exc}"
-    match = re.search(r"^(GRUB_CMDLINE_LINUX_DEFAULT=)(.*)$", text, re.M)
-    if match:
-        raw = match.group(2).strip()
-        value = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == '"' else raw
-        current = value.split()
-        keys = {t.split("=", 1)[0] for t in current}
-        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
-        if not missing:
-            return True, "already set"
-        line = 'GRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(current + missing) + '"'
-        text = text[:match.start()] + line + text[match.end():]
-    else:
-        line = 'GRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(tokens) + '"'
-        text = text.rstrip("\n") + "\n" + line + "\n"
-    _backup_file(GRUB_DEFAULT_FILE)
-    if not _write_system_file(prefix, GRUB_DEFAULT_FILE, text):
-        return False, f"could not write {GRUB_DEFAULT_FILE} (needs root)"
-    update_grub = find_program("update-grub")
-    grub_mkconfig = find_program("grub-mkconfig")
-    if update_grub:
-        rc = run(prefix + [update_grub]).returncode
-    elif grub_mkconfig:
-        rc = run(prefix + [grub_mkconfig, "-o", str(GRUB_CFG)]).returncode
-    else:
-        return True, "wrote the config; run update-grub by hand"
-    return (True, "ok") if rc == 0 else (False, "wrote the config but update-grub failed")
-
-
-def _systemd_boot_add_tokens(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
-    entries = sorted(SYSTEMD_BOOT_ENTRIES.glob("*.conf"))
-    if not entries:
-        return False, "no systemd-boot entries found"
-    changed = 0
-    for entry in entries:
-        try:
-            text = entry.read_text(errors="replace")
-        except OSError:
-            continue
-        match = re.search(r"^(\s*options\s+)(.*)$", text, re.M)
-        if not match:
-            continue
-        current = match.group(2).split()
-        keys = {t.split("=", 1)[0] for t in current}
-        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
-        if not missing:
-            continue
-        line = match.group(1) + " ".join(current + missing)
-        new_text = text[:match.start()] + line + text[match.end():]
-        _backup_file(entry)
-        if not _write_system_file(prefix, entry, new_text):
-            return False, f"could not write {entry}"
-        changed += 1
-    return True, "ok" if changed else "already set"
-
-
-def add_kernel_cmdline(tokens: list[str], prefix: list[str]) -> tuple[bool, str]:
-    """Add tokens to the persistent kernel cmdline for the active bootloader."""
+def configured_cmdline() -> str:
+    """The kernel options the next boot gets, as far as the bootloader says."""
     loader = bootloader()
     if loader == "grub":
-        return _grub_add_tokens(tokens, prefix)
+        text = _read(GRUB_DEFAULT_FILE)
+        values = []
+        for key in ("GRUB_CMDLINE_LINUX_DEFAULT", "GRUB_CMDLINE_LINUX"):
+            m = re.search(rf"^{key}=(.*)$", text, re.M)
+            if m:
+                values.append(m.group(1).strip().strip('"').strip("'"))
+        return " ".join(values)
     if loader == "systemd-boot":
-        return _systemd_boot_add_tokens(tokens, prefix)
-    return False, "unsupported bootloader (set the kernel cmdline by hand)"
+        d = systemd_boot_entries_dir()
+        options = []
+        for entry in sorted(rp(d).glob("*.conf")) if d else []:
+            m = re.search(r"^\s*options\s+(.*)$", entry.read_text(errors="replace"), re.M)
+            if m:
+                options.append(m.group(1))
+        # Every entry must have the token; report the common part.
+        if not options:
+            return ""
+        common = set(options[0].split())
+        for o in options[1:]:
+            common &= set(o.split())
+        return " ".join(sorted(common))
+    return ""
 
 
 def existing_governor_service() -> Path | None:
     """A governor service that already keeps the CPU at performance."""
     for name in KNOWN_GOVERNOR_UNITS:
-        unit = Path("/etc/systemd/system") / name
+        unit = rp(Path("/etc/systemd/system") / name)
         if unit.exists():
             return unit
     for name in KNOWN_GOVERNOR_RUNIT:
         for base in ("/etc/sv", "/var/service"):
-            path = Path(base) / name
+            path = rp(Path(base) / name)
             if path.exists():
                 return path
     return None
 
+
+def swappiness() -> str:
+    return _read("/proc/sys/vm/swappiness").strip()
+
+
+# ---- the status ------------------------------------------------------------
 
 @dataclass
 class AudioFinding:
@@ -1703,267 +2044,656 @@ class AudioFinding:
     fixable: bool = False      # can reaper-suite change this automatically?
     action: str = ""           # short description of the fix
     hint: str = ""             # manual instruction when not fixable
+    needs: str = ""            # "relogin" or "reboot" when a change waits for one
+
+
+def realtime_status() -> dict:
+    """Can REAPER get realtime scheduling right now, and how."""
+    rt, memlock = session_rlimits()
+    pw_rt = pipewire_realtime()
+    rtkit = rtkit_installed() and rtkit_running()
+    if rt > 0:
+        via = "limits"
+    elif pw_rt:
+        via = "rtkit"
+    else:
+        via = "none"
+    return {
+        "usable": via != "none",
+        "via": via,
+        "rtprio": rt,
+        "memlock_kib": memlock,
+        "rtkit": rtkit,
+        "pipewire_rt": pw_rt,
+        "groups": sorted(g for g in user_groups() if g in RT_GROUPS),
+    }
 
 
 def audio_diagnostics() -> list[AudioFinding]:
     """A full check of everything that affects real-time audio on this machine."""
     findings: list[AudioFinding] = []
-    groups = user_groups()
+    session = user_groups()
+    configured = configured_groups()
+    rt_now = realtime_status()
 
-    # 1. Group membership.
-    rt_group = next((g for g in ("realtime", "audio", "jack") if g in groups), None)
+    # 1. Group membership: what this session has, and what the next login gets.
+    rt_group = next((g for g in ("realtime", "audio") if g in session), None)
+    pending = next((g for g in ("realtime", "audio") if g in configured and g not in session), None)
+    if rt_group:
+        detail = f"member of '{rt_group}'"
+    elif pending:
+        detail = f"added to '{pending}'; log out and in to use it"
+    else:
+        detail = "not in audio or realtime"
     findings.append(AudioFinding(
-        "group", "Realtime group", rt_group is not None,
-        f"member of '{rt_group}'" if rt_group else "not in audio/realtime/jack",
-        fixable=True, action="add you to the 'audio' group",
+        "group", "Realtime group", rt_group is not None, detail,
+        fixable=rt_group is None and pending is None, action="add you to the 'audio' group",
         hint="sudo usermod -aG audio $USER   (log out and back in afterwards)",
+        needs="relogin" if pending and not rt_group else "",
     ))
 
-    # 2. rtprio + memlock limits.
-    text = read_limits()
-    has_rt = bool(re.search(r"@?(audio|realtime)\s+-\s+rtprio\s+\d+", text))
-    has_mem = bool(re.search(r"@?(audio|realtime)\s+-\s+memlock\s+", text))
+    # 2. rtprio + memlock limits for the user's groups.
+    lim = configured_limits(groups=configured | session)
+    lim_ok = lim["rtprio"] >= RTPRIO_MINIMUM and _memlock_ok(lim["memlock"])
+    memlock_text = "unlimited" if lim["memlock"] == -1 else f"{lim['memlock']} KiB"
+    if lim_ok:
+        detail = f"rtprio {lim['rtprio']}, memlock {memlock_text}"
+    else:
+        detail = (f"rtprio {lim['rtprio'] or 'none'}, memlock "
+                  f"{memlock_text if lim['memlock'] else 'default'} for your groups")
+    session_rt, _ = session_rlimits()
     findings.append(AudioFinding(
-        "rtprio", "rtprio/memlock limits", has_rt and has_mem,
-        "configured" if has_rt and has_mem else
-        (f"rtprio={'yes' if has_rt else 'no'}, memlock={'yes' if has_mem else 'no'}"),
-        fixable=True, action="write rtprio/memlock rules",
-        hint="add to /etc/security/limits.d/99-reaper-suite.conf:\n"
+        "limits", "rtprio/memlock limits", lim_ok, detail,
+        fixable=not lim_ok, action=f"write {LIMITS_FILE}",
+        hint=f"add to {LIMITS_FILE}:\n"
              "  @audio - rtprio 95\n  @audio - memlock unlimited\n  @audio - nice -19",
+        needs="relogin" if lim_ok and session_rt == 0 else "",
     ))
 
-    # 3. Duplicated or conflicting rules.
-    rtprios = re.findall(r"@?(?:audio|realtime)\s+-\s+rtprio\s+(\d+)", text)
+    # 3. pam_limits must run for the login, or the limits file does nothing.
+    pam_ok, pam_detail = pam_limits_status()
+    findings.append(AudioFinding(
+        "pam-limits", "pam_limits at login", pam_ok, pam_detail,
+        hint="add 'session required pam_limits.so' to the login service's PAM file",
+    ))
+
+    # 4. Duplicated or conflicting rules.
+    rtprios = re.findall(r"@?(?:audio|realtime)\s+-\s+rtprio\s+(\d+)", read_limits())
     duplicated = len(rtprios) > 3
     findings.append(AudioFinding(
         "limits-clean", "Limits without duplicates", not duplicated,
         "clean" if not duplicated else f"{len(rtprios)} rtprio lines (duplicates/overlap)",
-        fixable=False,
-        hint="tidy /etc/security/limits.d/ by hand — several files set the same thing",
+        hint="tidy /etc/security/limits.d/ by hand: several files set the same thing",
     ))
 
-    # 4. CPU governor.
+    # 5. rtkit: PipeWire's fallback when the limits do not apply.
+    rk_inst, rk_run = rtkit_installed(), rtkit_running()
+    findings.append(AudioFinding(
+        "rtkit", "RealtimeKit (rtkit)", rk_inst,
+        "running" if rk_run else ("installed" if rk_inst else "missing"),
+        fixable=not rk_inst, action="install rtkit",
+        hint="install rtkit: PipeWire's fallback for realtime without limits",
+    ))
+
+    # 6. PipeWire present, realtime and its profile.
+    pw = have("pipewire")
+    findings.append(AudioFinding(
+        "pipewire", "PipeWire", bool(pw), pw or "missing",
+        hint="install pipewire (with pipewire-jack for REAPER's JACK mode)",
+    ))
+    pw_rt = rt_now["pipewire_rt"]
+    findings.append(AudioFinding(
+        "pipewire-rt", "PipeWire realtime thread", pw_rt is not False,
+        {True: "data loop runs realtime", False: "data loop is not realtime",
+         None: "PipeWire is not running"}[pw_rt],
+        hint="PipeWire's module-rt needs the limits (or rtkit); log out and in after the fix",
+        needs="relogin" if pw_rt is False and lim_ok else "",
+    ))
+    existing_pw = existing_daw_pipewire_conf()
+    ours = PIPEWIRE_USER_CONF / PIPEWIRE_DAW_FILE
+    outdated = ours.exists() and _OLD_PIPEWIRE_MARK in ours.read_text(errors="replace")
+    findings.append(AudioFinding(
+        "pw-conf", "PipeWire profile", bool(existing_pw) and not outdated,
+        ("present: " + existing_pw.name + (" (old 1.0 profile)" if outdated else ""))
+        if existing_pw else "missing",
+        fixable=(not existing_pw and bool(pw)) or outdated,
+        action=f"write {PIPEWIRE_USER_CONF}/{PIPEWIRE_DAW_FILE}",
+        hint="44.1 to 96 kHz allowed, minimum quantum 32; studio mode forces the small buffer",
+    ))
+
+    # 7. CPU governor.
     gov = cpu_governor()
     govs = cpu_governors_available()
     want_perf = "performance" in govs
     gov_service = existing_governor_service()
-    gov_ok = gov == "performance" or not want_perf or gov_service is not None
+    manager = power_profile_manager()
+    gov_ok = gov == "performance" or not want_perf or gov_service is not None or manager is not None
     gov_detail = gov or "unknown"
-    if gov_service is not None and gov != "performance":
-        gov_detail += f" (kept by {gov_service.name})"
+    if gov_service is not None:
+        gov_detail += f" (performance kept by {gov_service.name})"
+    elif manager:
+        gov_detail += f" ({manager}: studio mode selects performance while it is on)"
     findings.append(AudioFinding(
         "governor", "CPU governor", gov_ok, gov_detail,
-        fixable=want_perf and gov_service is None and gov != "performance",
-        action="set performance (permanent on a desktop, only with REAPER on a laptop)",
+        fixable=not gov_ok,
+        action="performance while REAPER runs (a small service)",
         hint="echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor",
     ))
 
-    # 5. threadirqs.
-    th = kernel_has_threadirqs()
-    findings.append(AudioFinding(
-        "threadirqs", "threadirqs (kernel)", th,
-        "active" if th else "not active",
-        fixable=not th and bootloader() != "unknown",
-        action="add 'threadirqs' to the kernel cmdline",
-        hint="add 'threadirqs' to the kernel cmdline (GRUB/systemd-boot) for steadier IRQ handling",
-    ))
-
-    # 6. Full preemption.
-    preempt = running_preempt_mode()
-    preempt_ok = preempt in ("full", "rt")
-    findings.append(AudioFinding(
-        "preempt", "Full preemption (kernel)", preempt_ok,
-        preempt or "unknown",
-        fixable=not preempt_ok and bootloader() != "unknown",
-        action="add 'preempt=full' to the kernel cmdline",
-        hint="add 'preempt=full' to the kernel cmdline (GRUB/systemd-boot) for lower latency",
-    ))
-
-    # 7. PipeWire present and its quantum.
-    pw = have("pipewire")
-    findings.append(AudioFinding(
-        "pipewire", "PipeWire", bool(pw), pw or "missing",
-        fixable=False, hint="install pipewire for modern audio on Linux",
-    ))
-    existing_pw = existing_daw_pipewire_conf()
-    findings.append(AudioFinding(
-        "pw-conf", "PipeWire low-latency profile", bool(existing_pw),
-        f"present: {existing_pw.name}" if existing_pw else "missing",
-        fixable=not existing_pw,
-        action=f"write {PIPEWIRE_USER_CONF}/99-reaper-daw.conf" if not existing_pw else "",
-        hint="quantum 256, 48 kHz, allowed rates 44.1-96 kHz",
-    ))
-
-    # 8. Realtime scheduling usable right now?
-    rt_ok = rt_group is not None and has_rt and has_mem
-    findings.append(AudioFinding(
-        "rt-usable", "Realtime available now", rt_ok,
-        "yes" if rt_ok else "no - REAPER gets no RT scheduling",
-        fixable=False,
-        hint="needs group + limits, then a log out and back in",
-    ))
-
-    # 9. Virtual memory swappiness.
-    sw = ""
-    try:
-        sw = Path("/proc/sys/vm/swappiness").read_text().strip()
-    except OSError:
-        pass
+    # 8. Swappiness.
+    sw = swappiness()
     findings.append(AudioFinding(
         "swappiness", "vm.swappiness", sw.isdigit() and int(sw) <= 20,
         sw or "unknown",
-        fixable=True, action="set vm.swappiness=10",
+        fixable=not (sw.isdigit() and int(sw) <= 20), action="set vm.swappiness=10",
         hint="sudo sysctl -w vm.swappiness=10",
     ))
 
-    # 10. Latency tooling.
+    # 9. USB audio interfaces kept awake.
+    devices = usb_audio_devices()
+    asleep = [d for d in devices if d["control"] == "auto"]
+    rule = usb_audio_rule_installed()
+    if asleep:
+        detail = "may autosuspend: " + ", ".join(d["product"] for d in asleep)
+    elif devices:
+        detail = "awake: " + ", ".join(d["product"] for d in devices)
+    else:
+        detail = "rule installed" if rule else "no USB audio device plugged in"
+    findings.append(AudioFinding(
+        "usb-audio", "USB audio awake", not asleep and (rule or not devices),
+        detail + ("" if rule else " (no rule yet)"),
+        fixable=bool(asleep) or not rule,
+        action="install a udev rule that keeps USB audio interfaces awake",
+        hint=f"write {USB_AUDIO_RULE}",
+    ))
+
+    # 10 and 11. Kernel options: only with --kernel (they touch the bootloader).
+    loader = bootloader()
+    configured_cmd = configured_cmdline()
+    th = kernel_has_threadirqs()
+    th_pending = not th and cmdline_has("threadirqs", configured_cmd)
+    findings.append(AudioFinding(
+        "threadirqs", "threadirqs (kernel)", th,
+        "active" if th else ("set, active after a restart" if th_pending else "not active"),
+        fixable=not th and not th_pending and loader != "unknown",
+        action="add 'threadirqs' to the kernel cmdline (reaper-suite --tune --kernel)",
+        hint="add 'threadirqs' to the kernel cmdline (GRUB/systemd-boot) for steadier IRQ handling",
+        needs="reboot" if th_pending else "",
+    ))
+    preempt = running_preempt_mode()
+    preempt_ok = preempt in ("full", "rt")
+    dynamic = preempt_dynamic()
+    pre_pending = not preempt_ok and cmdline_has("preempt=full", configured_cmd)
+    if preempt_ok:
+        detail = preempt
+    elif pre_pending:
+        detail = f"{preempt or 'unknown'}; full after a restart"
+    elif not dynamic:
+        detail = f"{preempt or 'unknown'} (kernel without dynamic preemption)"
+    else:
+        detail = preempt or "unknown"
+    findings.append(AudioFinding(
+        "preempt", "Full preemption (kernel)", preempt_ok, detail,
+        fixable=not preempt_ok and not pre_pending and dynamic and loader != "unknown",
+        action="add 'preempt=full' to the kernel cmdline (reaper-suite --tune --kernel)",
+        hint="add 'preempt=full' to the kernel cmdline (GRUB/systemd-boot) for lower latency",
+        needs="reboot" if pre_pending else "",
+    ))
+
+    # 12. Realtime scheduling usable right now?
+    if rt_now["via"] == "limits":
+        detail = f"yes (rtprio {rt_now['rtprio']} for this session)"
+    elif rt_now["via"] == "rtkit":
+        detail = "only PipeWire, through rtkit; REAPER's own threads need the limits"
+    else:
+        detail = "no: REAPER and PipeWire get no realtime scheduling"
+    findings.append(AudioFinding(
+        "rt-usable", "Realtime available now", rt_now["via"] == "limits", detail,
+        hint="needs the group and the limits, then a log out and back in",
+        needs="relogin" if rt_now["via"] != "limits" and lim_ok and (rt_group or pending) else "",
+    ))
+
+    # 13. Latency tooling.
     findings.append(AudioFinding(
         "tools", "Latency tools", bool(have("chrt") and have("taskset")),
         ", ".join(t for t in ("chrt", "taskset", "rtirq") if have(t)) or "missing",
-        fixable=False, hint="install util-linux (chrt/taskset) for troubleshooting",
+        hint="install util-linux (chrt/taskset) for troubleshooting",
     ))
 
     return findings
 
 
-def _backup_file(path: Path) -> Path | None:
-    """Copy a system file aside before we change it."""
-    if not path.exists():
-        return None
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    backup = path.with_name(path.name + f".bak.{stamp}")
+def tuning_state() -> dict:
     try:
-        shutil.copy2(path, backup)
-        return backup
-    except OSError:
+        return json.loads((STATE_DIR / TUNING_STATE).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def tune_status(version: str = "") -> dict:
+    """The machine-readable status NIRUSETTINGS and NIRUX read."""
+    findings = audio_diagnostics()
+    distro = detect_distro()
+    state = tuning_state()
+    return {
+        "format": 1,
+        "version": version,
+        "tuning_version": TUNING_VERSION,
+        "distro": distro.id,
+        "laptop": is_laptop(),
+        "init": init_system(),
+        "realtime": realtime_status(),
+        "items": [
+            {"key": f.key, "label": f.label, "ok": f.ok, "detail": f.detail,
+             "fixable": f.fixable, "hint": f.hint, "needs": f.needs}
+            for f in findings
+        ],
+        "missing": [f.label for f in findings if not f.ok],
+        "needs_relogin": any(f.needs == "relogin" for f in findings),
+        "needs_reboot": any(f.needs == "reboot" for f in findings),
+        "applied": {"tuning_version": state.get("tuning_version"), "at": state.get("at")},
+        "tune_command": ["reaper-suite", "--tune"],
+    }
+
+
+# ---- applying the tuning ---------------------------------------------------
+
+class SystemOps:
+    """Root work through sudo (or doas). Tests replace it with a fake.
+
+    With SUDO_ASKPASS set (how NIRUX hands over the password it holds) every
+    call uses `sudo -A`; without a terminal and without askpass `sudo -n`, so
+    nothing ever waits for a prompt that cannot be answered. Whether root works
+    is checked once, so a wrong or missing password costs one attempt, not one
+    per file (pam_faillock counts them).
+    """
+
+    def __init__(self, *, interactive: bool = False):
+        self.interactive = interactive
+        self.prefix = sudo_prefix(noninteractive=not interactive)
+        self._can = None
+
+    def can_root(self) -> bool:
+        if os.geteuid() == 0:
+            return True
+        if not self.prefix:
+            return False
+        if self._can is None:
+            self._can = run(self.prefix + ["true"], capture=not self.interactive).returncode == 0
+        return self._can
+
+    def run(self, cmd: list[str], *, show: bool = False) -> int:
+        return run(self.prefix + cmd, capture=not show).returncode
+
+    def run_user(self, cmd: list[str]) -> int:
+        return run(cmd).returncode
+
+    def write(self, path: Path, content: str, mode: str = "0644") -> bool:
+        return _write_system_file(self.prefix, path, content, mode)
+
+    def backup(self, path: Path) -> Path | None:
+        if not path.exists():
+            return None
+        backup = path.with_name(path.name + f".bak.{time.strftime('%Y%m%d-%H%M%S')}")
+        if run(self.prefix + ["cp", "-a", str(path), str(backup)]).returncode == 0:
+            return backup
         return None
+
+    def restore(self, backup: Path, path: Path) -> bool:
+        return run(self.prefix + ["cp", "-a", str(backup), str(path)]).returncode == 0
+
+
+@dataclass
+class TuneResult:
+    done: list[str]
+    failed: list[str]
+    skipped: list[str]
+    notes: list[str] = field(default_factory=list)
+    needs_relogin: bool = False
+    needs_reboot: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed
+
+
+def _rtkit_packages(distro: Distro) -> list[str]:
+    if distro.id in ("arch", "debian", "void"):
+        return ["rtkit"]
+    return []
+
+
+def _package_cmd(distro: Distro, packages: list[str]) -> list[str] | None:
+    if distro.uses_pacman:
+        return ["pacman", "-S", "--needed", "--noconfirm", *packages]
+    if distro.uses_apt:
+        return ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                "--no-install-recommends", *packages]
+    if distro.uses_xbps:
+        return ["xbps-install", "-y", *packages]
+    return None
+
+
+def _governor_watch_script() -> str:
+    """Performance while REAPER runs, then the governor that was there before."""
+    return (
+        "#!/bin/sh\n"
+        "# Written by reaper-suite: CPU governor performance while REAPER runs.\n"
+        "set_all() {\n"
+        "    for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n"
+        "        [ -w \"$f\" ] && echo \"$1\" > \"$f\"\n"
+        "    done\n"
+        "}\n"
+        "while true; do\n"
+        "    if pgrep -x reaper >/dev/null 2>&1; then\n"
+        "        prev=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)\n"
+        "        set_all performance\n"
+        "        while pgrep -x reaper >/dev/null 2>&1; do sleep 2; done\n"
+        "        [ \"$prev\" = performance ] || set_all \"$prev\"\n"
+        "    fi\n"
+        "    sleep 2\n"
+        "done\n"
+    )
+
+
+def _install_reaper_governor(distro: Distro, ops) -> bool:
+    """A tiny root service: performance only while REAPER runs."""
+    if not ops.write(rp(REAPER_GOVERNOR_SCRIPT), _governor_watch_script(), mode="0755"):
+        return False
+    if distro.uses_xbps or init_system() == "runit":
+        sv = Path("/etc/sv/reaper-governor")
+        run_script = f"#!/bin/sh\nexec 2>&1\nexec {REAPER_GOVERNOR_SCRIPT}\n"
+        if not ops.write(rp(sv / "run"), run_script, mode="0755"):
+            return False
+        ops.run(["ln", "-sfn", str(rp(sv)), str(rp("/var/service/reaper-governor"))])
+        return True
+    unit = (
+        "[Unit]\n"
+        "Description=Performance CPU governor while REAPER runs (reaper-suite)\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={REAPER_GOVERNOR_SCRIPT}\n"
+        "Restart=always\n"
+        "RestartSec=5\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    if not ops.write(rp(REAPER_GOVERNOR_UNIT), unit):
+        return False
+    ops.run(["systemctl", "daemon-reload"])
+    return ops.run(["systemctl", "enable", "--now", REAPER_GOVERNOR_UNIT.name]) == 0
+
+
+def _grub_add_tokens(tokens: list[str], ops) -> tuple[bool, str]:
+    path = rp(GRUB_DEFAULT_FILE)
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as exc:
+        return False, f"cannot read {GRUB_DEFAULT_FILE}: {exc}"
+    present = configured_cmdline().split()
+    keys = {t.split("=", 1)[0] for t in present}
+    missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
+    if not missing:
+        return True, "already set"
+    match = re.search(r"^(GRUB_CMDLINE_LINUX_DEFAULT=)(.*)$", text, re.M)
+    if match:
+        raw = match.group(2).strip()
+        quote = raw[0] if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'" else ""
+        value = raw[1:-1] if quote else raw
+        line = 'GRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(value.split() + missing) + '"'
+        new_text = text[:match.start()] + line + text[match.end():]
+    else:
+        new_text = text.rstrip("\n") + '\nGRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(missing) + '"\n'
+    backup = ops.backup(path)
+    if backup is None:
+        return False, f"could not back up {GRUB_DEFAULT_FILE}; nothing changed"
+    if not ops.write(path, new_text):
+        return False, f"could not write {GRUB_DEFAULT_FILE} (needs root)"
+    update_grub = find_program("update-grub")
+    grub_mkconfig = find_program("grub-mkconfig")
+    if update_grub:
+        rc = ops.run([update_grub])
+    elif grub_mkconfig:
+        rc = ops.run([grub_mkconfig, "-o", str(rp(GRUB_CFG))])
+    else:
+        ops.restore(backup, path)
+        return False, "no update-grub or grub-mkconfig; the old file was put back"
+    if rc != 0:
+        # grub-mkconfig writes grub.cfg.new and moves it only on success, so
+        # the boot menu is unchanged; put the old defaults back too.
+        ops.restore(backup, path)
+        return False, "update-grub failed; the old settings were put back"
+    return True, "ok"
+
+
+def _systemd_boot_add_tokens(tokens: list[str], ops) -> tuple[bool, str]:
+    d = systemd_boot_entries_dir()
+    if d is None:
+        return False, "no systemd-boot entries found"
+    changed = 0
+    for entry in sorted(rp(d).glob("*.conf")):
+        text = entry.read_text(errors="replace")
+        match = re.search(r"^(\s*options\s+)(.*)$", text, re.M)
+        if not match:
+            continue
+        current = match.group(2).split()
+        keys = {t.split("=", 1)[0] for t in current}
+        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
+        if not missing:
+            continue
+        line = match.group(1) + " ".join(current + missing)
+        if ops.backup(entry) is None or not ops.write(entry, text[:match.start()] + line + text[match.end():]):
+            return False, f"could not write {entry}"
+        changed += 1
+    # kernel-install writes new entries from /etc/kernel/cmdline: keep it in step.
+    kc = rp(KERNEL_CMDLINE_FILE)
+    if kc.exists():
+        current = kc.read_text(errors="replace").split()
+        keys = {t.split("=", 1)[0] for t in current}
+        missing = [t for t in tokens if t.split("=", 1)[0] not in keys]
+        if missing and (ops.backup(kc) is None or not ops.write(kc, " ".join(current + missing) + "\n")):
+            return False, f"could not write {KERNEL_CMDLINE_FILE}"
+    return True, "ok" if changed else "already set"
+
+
+def add_kernel_cmdline(tokens: list[str], ops) -> tuple[bool, str]:
+    """Add tokens to the persistent kernel cmdline for the active bootloader."""
+    loader = bootloader()
+    if loader == "grub":
+        return _grub_add_tokens(tokens, ops)
+    if loader == "systemd-boot":
+        return _systemd_boot_add_tokens(tokens, ops)
+    return False, "unsupported bootloader (set the kernel cmdline by hand)"
+
+
+def kernel_tokens_wanted() -> list[str]:
+    """The kernel options still missing from the running and configured cmdline."""
+    configured = configured_cmdline()
+    wanted = []
+    if not kernel_has_threadirqs() and not cmdline_has("threadirqs", configured):
+        wanted.append("threadirqs")
+    if not preempt_is_full() and preempt_dynamic() and not cmdline_has("preempt=full", configured):
+        wanted.append("preempt=full")
+    return wanted
+
+
+def tune(distro: Distro, *, kernel: bool = False, ops=None, log=None,
+         version: str = "") -> TuneResult:
+    """Apply the realtime audio tuning. Idempotent: what is right stays as it is.
+
+    kernel=False (the default, and what NIRUX's update uses) never touches the
+    bootloader; kernel=True adds threadirqs and preempt=full with a backup that
+    is put back when the bootloader update fails.
+    """
+    ops = ops or SystemOps()
+    say = log or (lambda _line: None)
+    res = TuneResult([], [], [])
+    user = user_name()
+    configured = configured_groups(user)
+    session = user_groups()
+
+    # What needs root, worked out before asking for it once.
+    want_groups = [g for g in ("audio", "realtime") if group_exists(g) and g not in configured]
+    rtkit_missing = not rtkit_installed() and bool(_rtkit_packages(distro))
+    arch_rt_pkg = distro.uses_pacman and not group_exists("realtime")
+    future = configured | set(want_groups) | ({"realtime"} if arch_rt_pkg else set())
+    future_lim = configured_limits(user, future)
+    limits_needed = _read(LIMITS_FILE) != LIMITS_CONTENT and not (
+        future_lim["rtprio"] >= RTPRIO_MINIMUM and _memlock_ok(future_lim["memlock"]))
+    limits_ours_outdated = rp(LIMITS_FILE).exists() and _read(LIMITS_FILE) != LIMITS_CONTENT \
+        and "Written by reaper-suite" in _read(LIMITS_FILE)
+    sw = swappiness()
+    sysctl_needed = _read(SYSCTL_FILE) != SYSCTL_CONTENT and not (sw.isdigit() and int(sw) <= 20)
+    rule_needed = not usb_audio_rule_installed()
+    asleep = [d for d in usb_audio_devices() if d["control"] == "auto"]
+    manager = power_profile_manager()
+    gov_needed = ("performance" in cpu_governors_available() and manager is None
+                  and existing_governor_service() is None and cpu_governor() != "performance")
+    tokens = kernel_tokens_wanted() if kernel else []
+
+    root_work = any([want_groups, rtkit_missing, arch_rt_pkg, limits_needed or limits_ours_outdated,
+                     sysctl_needed, rule_needed, asleep, gov_needed, tokens])
+    have_root = root_work and ops.can_root()
+    if root_work and not have_root:
+        res.failed.append("root access: no password available (run reaper-suite --tune in a terminal)")
+
+    # 1. Packages: rtkit everywhere, realtime-privileges on Arch.
+    pkgs = []
+    if rtkit_missing:
+        pkgs += _rtkit_packages(distro)
+    if arch_rt_pkg:
+        pkgs.append("realtime-privileges")
+    if pkgs and have_root:
+        cmd = _package_cmd(distro, pkgs)
+        if cmd and ops.run(cmd) == 0:
+            res.done.append(f"installed {', '.join(pkgs)}")
+            if "realtime-privileges" in pkgs and group_exists("realtime") and "realtime" not in configured:
+                want_groups.append("realtime")
+        else:
+            res.failed.append(f"could not install {', '.join(pkgs)}")
+
+    # 2. Groups.
+    if want_groups and have_root:
+        for g in want_groups:
+            if ops.run(["usermod", "-aG", g, user]) == 0:
+                res.done.append(f"added {user} to the '{g}' group")
+                configured.add(g)
+                res.needs_relogin = True
+            else:
+                res.failed.append(f"could not add {user} to '{g}'")
+    if not any(g in session for g in ("audio", "realtime")) and \
+            any(g in configured for g in ("audio", "realtime")):
+        res.needs_relogin = True
+
+    # 3. Limits.
+    if (limits_needed or limits_ours_outdated) and have_root:
+        ops.backup(rp(LIMITS_FILE))
+        if ops.write(rp(LIMITS_FILE), LIMITS_CONTENT):
+            res.done.append(f"wrote {LIMITS_FILE}")
+        else:
+            res.failed.append(f"could not write {LIMITS_FILE}")
+    elif not limits_needed:
+        res.skipped.append("realtime limits already set")
+    if session_rlimits()[0] == 0 and (is_rtprio_configured() or _read(LIMITS_FILE) == LIMITS_CONTENT):
+        res.needs_relogin = True
+
+    pam_ok, pam_detail = pam_limits_status()
+    if not pam_ok:
+        res.notes.append(f"pam_limits: {pam_detail}; the limits need it (PAM is not changed automatically)")
+
+    # 4. PipeWire profile (a user file, no root).
+    ours = PIPEWIRE_USER_CONF / PIPEWIRE_DAW_FILE
+    outdated = ours.exists() and _OLD_PIPEWIRE_MARK in ours.read_text(errors="replace")
+    existing = existing_daw_pipewire_conf()
+    if outdated or (existing is None and have("pipewire")):
+        try:
+            PIPEWIRE_USER_CONF.mkdir(parents=True, exist_ok=True)
+            ours.write_text(PIPEWIRE_DAW_CONF)
+            res.done.append(f"wrote {ours}")
+            res.needs_relogin = True
+        except OSError as exc:
+            res.failed.append(f"could not write the PipeWire profile: {exc}")
+    elif existing is not None:
+        res.skipped.append(f"PipeWire profile {existing.name} kept")
+
+    # 5. Swappiness.
+    if sysctl_needed and have_root:
+        if ops.write(rp(SYSCTL_FILE), SYSCTL_CONTENT):
+            ops.run(["sysctl", "-q", "-w", "vm.swappiness=10"])
+            res.done.append("vm.swappiness 10")
+        else:
+            res.failed.append("could not set vm.swappiness")
+
+    # 6. USB audio interfaces: the rule, and the devices plugged in now.
+    if rule_needed and have_root:
+        if ops.write(rp(USB_AUDIO_RULE), USB_AUDIO_RULE_CONTENT):
+            ops.run(["udevadm", "control", "--reload"])
+            res.done.append(f"wrote {USB_AUDIO_RULE}")
+        else:
+            res.failed.append(f"could not write {USB_AUDIO_RULE}")
+    if asleep and have_root:
+        for d in asleep:
+            target = str(rp(d["path"]))
+            if ops.run(["sh", "-c", 'echo on > "$1"', "sh", target]) == 0:
+                res.done.append(f"USB audio kept awake: {d['product']}")
+
+    # 7. CPU governor: leave it to power-profiles-daemon/tuned (studio mode
+    # picks the profile) or to a service that exists; otherwise a small
+    # service switches to performance only while REAPER runs.
+    if manager:
+        res.skipped.append(f"CPU governor left to {manager} (studio mode selects performance)")
+    elif existing_governor_service() is not None:
+        res.skipped.append(f"CPU governor kept by {existing_governor_service().name}")
+    elif gov_needed and have_root:
+        if _install_reaper_governor(distro, ops):
+            res.done.append("CPU governor: performance while REAPER runs")
+            if init_system() == "runit":
+                res.done.append("runit picks up the new governor service at the latest after a restart")
+        else:
+            res.failed.append("could not install the governor service")
+
+    # 8. Kernel options, only when asked for.
+    if kernel and tokens and have_root:
+        ok, msg = add_kernel_cmdline(tokens, ops)
+        if ok and msg != "already set":
+            res.done.append(f"kernel cmdline: {' '.join(tokens)} (active after a restart)")
+            res.needs_reboot = True
+        elif ok:
+            res.skipped.append("kernel cmdline already set")
+        else:
+            res.failed.append(f"kernel cmdline: {msg}")
+    elif not kernel:
+        wanted = kernel_tokens_wanted()
+        if wanted:
+            res.skipped.append(f"kernel options left alone ({' '.join(wanted)}: reaper-suite --tune --kernel)")
+    configured_cmd = configured_cmdline()
+    if any(cmdline_has(t, configured_cmd) and not cmdline_has(t) for t in KERNEL_TOKENS):
+        res.needs_reboot = True
+
+    for line in res.done:
+        say(line)
+    if not res.failed:
+        state = {"tuning_version": TUNING_VERSION, "version": version,
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "kernel": kernel}
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            (STATE_DIR / TUNING_STATE).write_text(json.dumps(state, indent=2))
+        except OSError:
+            pass
+    return res
 
 
 def optimize_audio(distro: Distro, *, do_sudo: bool = True) -> tuple[list[str], list[str]]:
-    """Apply safe, reversible audio optimisations.
-
-    Returns (done, failed): what changed, and what could not be changed (usually
-    because root was needed but unavailable).
-    """
-    done: list[str] = []
-    failed: list[str] = []
-    prefix = sudo_prefix(noninteractive=not do_sudo)
-    # We can attempt root work whenever an escalation tool exists; whether it
-    # succeeds (a cached credential, an askpass helper, or an interactive
-    # prompt) is reported per action.
-    can_root = os.geteuid() == 0 or bool(prefix)
-
-    # 1. Add the user to the audio group (and realtime where it exists).
-    groups = user_groups()
-    want_groups = ["audio"]
-    if have("getent") and run(["getent", "group", "realtime"]).returncode == 0:
-        want_groups.append("realtime")
-    missing = [g for g in want_groups if g not in groups]
-    if missing and can_root:
-        for g in missing:
-            if run(prefix + ["usermod", "-aG", g, os.environ.get("USER", "")]).returncode == 0:
-                done.append(f"added you to the '{g}' group")
-            else:
-                failed.append(f"group '{g}' (needs root)")
-    elif missing:
-        failed.append("group membership (needs root)")
-
-    # 2. rtprio / memlock / nice limits.
-    if not is_rtprio_configured():
-        if can_root:
-            content = (
-                "# Written by reaper-suite: real-time scheduling for audio work.\n"
-                "# Allows members of 'audio' (and 'realtime') to run REAPER at\n"
-                "# real-time priority with locked memory, which is what keeps a\n"
-                "# recording glitch-free under load.\n"
-                "@audio     -  rtprio     95\n"
-                "@audio     -  memlock    unlimited\n"
-                "@audio     -  nice       -19\n"
-                "@realtime  -  rtprio     95\n"
-                "@realtime  -  memlock    unlimited\n"
-                "@realtime  -  nice       -19\n"
-            )
-            tmp = Path(tempfile.mkstemp()[1])
-            try:
-                tmp.write_text(content)
-                backup = _backup_file(LIMITS_FILE)
-                if run(prefix + ["install", "-m", "0644", str(tmp), str(LIMITS_FILE)]).returncode == 0:
-                    done.append(f"wrote {LIMITS_FILE}")
-                    if backup:
-                        done.append(f"backup: {backup.name}")
-                else:
-                    failed.append("rtprio/memlock limits (needs root)")
-            finally:
-                tmp.unlink(missing_ok=True)
-        else:
-            failed.append("rtprio/memlock limits (needs root)")
-
-    # 3. PipeWire low-latency profile — skip when one already exists.
-    if have("pipewire") and not existing_daw_pipewire_conf():
-        try:
-            PIPEWIRE_USER_CONF.mkdir(parents=True, exist_ok=True)
-            (PIPEWIRE_USER_CONF / "99-reaper-daw.conf").write_text(PIPEWIRE_DAW_CONF)
-            done.append(f"wrote {PIPEWIRE_USER_CONF}/99-reaper-daw.conf")
-        except OSError as exc:
-            done.append(f"could not write the PipeWire profile: {exc}")
-    elif existing_daw_pipewire_conf():
-        done.append(f"PipeWire DAW profile already present ({existing_daw_pipewire_conf().name}) - skipped")
-
-    # 4. vm.swappiness.
-    try:
-        sw = int(Path("/proc/sys/vm/swappiness").read_text().strip())
-    except (OSError, ValueError):
-        sw = 60
-    if sw > 20 and can_root:
-        conf = Path("/etc/sysctl.d/99-reaper-suite.conf")
-        tmp = Path(tempfile.mkstemp()[1])
-        try:
-            tmp.write_text("vm.swappiness = 10\n")
-            if run(prefix + ["install", "-m", "0644", str(tmp), str(conf)]).returncode == 0:
-                run(prefix + ["sysctl", "-w", "vm.swappiness=10"])
-                done.append("set vm.swappiness=10")
-            else:
-                failed.append("vm.swappiness (needs root)")
-        finally:
-            tmp.unlink(missing_ok=True)
-
-    # 5. CPU governor: permanent on a desktop, on-demand on a laptop. Leave an
-    # existing governor service (ours or someone else's) untouched.
-    govs = cpu_governors_available()
-    existing = existing_governor_service()
-    if "performance" in govs:
-        if existing is not None:
-            done.append(f"CPU governor already handled by {existing.name} - skipped")
-        elif is_laptop():
-            if _install_reaper_governor_units(distro, prefix):
-                done.append("CPU governor: performance while REAPER runs (laptop mode)")
-            else:
-                failed.append("CPU governor service (needs root, or unsupported here)")
-        else:
-            if _install_permanent_governor(distro, prefix):
-                done.append("CPU governor: performance, permanently (desktop)")
-            else:
-                failed.append("CPU governor service (needs root)")
-
-    # 6. Kernel cmdline: threaded IRQs and full preemption (persistent).
-    wanted = []
-    if not kernel_has_threadirqs():
-        wanted.append("threadirqs")
-    if not preempt_is_full():
-        wanted.append("preempt=full")
-    if wanted:
-        if can_root:
-            ok, msg = add_kernel_cmdline(wanted, prefix)
-            if ok:
-                done.append(f"kernel cmdline: {' '.join(wanted)} (reboot to apply)")
-            else:
-                failed.append(f"kernel cmdline ({msg})")
-        else:
-            failed.append("kernel cmdline (needs root)")
-    else:
-        done.append("kernel cmdline already tuned (threadirqs, preempt=full)")
-
-    return done, failed
+    """The interactive fix (menu, --audio-optimize, --setup): the full tuning,
+    the kernel options included, as reaper-suite has always done after the
+    user confirmed it."""
+    res = tune(distro, kernel=True, ops=SystemOps(interactive=do_sudo and sys.stdin.isatty()))
+    done = list(res.done) + [s for s in res.skipped]
+    if res.needs_relogin:
+        done.append("log out and back in for the group and limits to take effect")
+    if res.needs_reboot:
+        done.append("restart the computer for the kernel options")
+    return done, list(res.failed)
 
 
 def _write_system_file(prefix: list[str], path: Path, content: str,
@@ -1972,101 +2702,10 @@ def _write_system_file(prefix: list[str], path: Path, content: str,
     tmp = Path(tempfile.mkstemp()[1])
     try:
         tmp.write_text(content)
-        # Ensure the parent directory exists (install does not create it).
         run(prefix + ["mkdir", "-p", str(path.parent)])
         return run(prefix + ["install", "-m", mode, str(tmp), str(path)]).returncode == 0
     finally:
         tmp.unlink(missing_ok=True)
-
-
-def _governor_apply_snippet() -> str:
-    return (
-        "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n"
-        "    [ -w \"$f\" ] && echo performance > \"$f\"\n"
-        "done\n"
-    )
-
-
-def _install_permanent_governor(distro: Distro, prefix: list[str]) -> bool:
-    snippet = _governor_apply_snippet()
-    if distro.uses_xbps:
-        # Void runs runit: a small service is the natural fit.
-        sv = Path("/etc/sv/reaper-governor")
-        content = f"#!/bin/sh\nexec 2>&1\n{snippet}exec chpst -b reaper-governor pause\n"
-        if not _write_system_file(prefix, sv / "run", content, mode="0755"):
-            return False
-        run(prefix + ["ln", "-sf", str(sv), "/var/service/reaper-governor"])
-        run(prefix + ["sv", "up", "reaper-governor"])
-        return True
-    # systemd
-    unit = (
-        "[Unit]\n"
-        "Description=Set CPU governor to performance for audio work\n"
-        "After=multi-user.target\n\n"
-        "[Service]\n"
-        "Type=oneshot\n"
-        "RemainAfterExit=yes\n"
-        f"ExecStart=/bin/sh -c '{snippet.strip().replace(chr(10), '; ')}'\n\n"
-        "[Install]\n"
-        "WantedBy=multi-user.target\n"
-    )
-    if not _write_system_file(prefix, GOVERNOR_SERVICE_SYSTEMD, unit):
-        return False
-    run(prefix + ["systemctl", "daemon-reload"])
-    run(prefix + ["systemctl", "enable", "--now", "cpu-performance.service"])
-    return True
-
-
-def _install_reaper_governor_units(distro: Distro, prefix: list[str]) -> bool:
-    """On a laptop, only switch to performance while REAPER is running."""
-    snippet_on = _governor_apply_snippet()
-    snippet_off = (
-        "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n"
-        "    [ -w \"$f\" ] && echo powersave > \"$f\"\n"
-        "done\n"
-    )
-    if distro.uses_xbps:
-        # Void/runit: a supervised loop that watches for REAPER.
-        sv = Path("/etc/sv/reaper-governor")
-        run_script = (
-            "#!/bin/sh\n"
-            "exec 2>&1\n"
-            "while true; do\n"
-            "    if pgrep -x reaper >/dev/null; then\n"
-            f"{_indent(snippet_on, 8)}"
-            "        while pgrep -x reaper >/dev/null; do sleep 2; done\n"
-            f"{_indent(snippet_off, 8)}"
-            "    fi\n"
-            "    sleep 2\n"
-            "done\n"
-        )
-        if not _write_system_file(prefix, sv / "run", run_script, mode="0755"):
-            return False
-        run(prefix + ["ln", "-sf", str(sv), "/var/service/reaper-governor"])
-        # runsvdir only looks for new services at boot, so a fresh symlink is
-        # picked up on the next start. Try to start it now anyway; if that does
-        # not take, the caller tells the user to reboot.
-        run(prefix + ["sv", "up", "reaper-governor"])
-        return True
-
-    unit = (
-        "[Unit]\n"
-        "Description=Performance CPU governor while REAPER runs\n"
-        "PartOf=graphical-session.target\n\n"
-        "[Service]\n"
-        "Type=simple\n"
-        "ExecStart=/bin/sh -c 'while ! pgrep -x reaper >/dev/null; do sleep 1; done; "
-        f"{snippet_on.strip().replace(chr(10), '; ')}; "
-        "while pgrep -x reaper >/dev/null; do sleep 2; done; "
-        f"{snippet_off.strip().replace(chr(10), '; ')}'\n\n"
-        "[Install]\n"
-        "WantedBy=default.target\n"
-    )
-    if not _write_system_file(prefix, REAPER_GOVERNOR_UNIT, unit):
-        return False
-    run(prefix + ["systemctl", "daemon-reload"])
-    run(prefix + ["systemctl", "enable", "--now", "reaper-performance.service"])
-    return True
 
 
 def _indent(text: str, spaces: int) -> str:
