@@ -1,12 +1,47 @@
 # Changelog
 
+## 1.3.0
+
+- Fixed, serious: in 1.2.0, `--defaults` could destroy REAPER's settings.
+  It looked for the main section of `reaper.ini` as `[REAPER]` with exactly
+  that case, but the portable Linux install writes it as `[reaper]`. Not
+  finding it, 1.2.0 added a second main section at the end of the file;
+  REAPER then used that one in place of the first and, on its next save,
+  wrote a `reaper.ini` without the audio device, MIDI inputs, paths, peak
+  settings and the rest. If that happened to you, your settings are in
+  `reaper.ini.reaper-suite-defaults-v1.bak` next to `reaper.ini` (copy it back
+  with REAPER closed). 1.3.0 matches section and key names without regard to
+  case, as REAPER does, never adds a section, and refuses to run on a
+  `reaper.ini` without a main section.
+- New: a guard before every write of `reaper.ini` and `sws-autocoloricon.ini`.
+  The new file must have the same sections in the same number, no section or
+  key twice, and every line of the old file except the keys being changed.
+  Otherwise nothing is written, the configuration is not marked as done,
+  `--defaults` exits with 1 and says why, and `--defaults-status --json`
+  shows the reason as `error` per configuration (and `errors` overall).
+- Fixed: 1.2.0 replaced a recording path of your own (for example `Audio`)
+  with `Media`, although it was meant to leave it alone.
+- New: studio defaults version 2, a project folder layout under
+  `~/Music/Reaper-projects`: Save As proposes that folder and makes a folder
+  per song, recordings and imported files go to `Audio`, renders to
+  `Renders`, timestamped `.rpp-bak` files and auto-saves to `Backups` (no more
+  `AutoSaves`), peak files to `_Peaks`, recordings of unsaved projects to
+  `_Unsaved`. `_Peaks` and `_Unsaved` are created. Each key was found and
+  checked in an isolated REAPER 7.86; see the README.
+- Changed: every default is part of version 2, including those of version 1
+  (no looping of new MIDI and imported items, timestamped backups, auto-save
+  every 5 minutes, 24-bit WAV, SWS track colour off), so every configuration
+  gets the full, correct set once, also where version 1 was applied. The
+  backup before writing is `reaper.ini.reaper-suite-defaults-v2.bak`.
+
 ## 1.2.0
 
 - New: `reaper-suite --defaults` writes a few studio defaults into REAPER's
   `reaper.ini`, once per defaults version and only while REAPER is closed:
   no looping of new MIDI and imported items, timestamped `.rpp-bak` backups,
   auto-save every 5 minutes to timestamped files, recordings into the
-  project's `Media` folder as 24-bit WAV. Only the named keys and bits change
+  project's `Media` folder as 24-bit WAV. (This version has a serious bug that
+  can wipe REAPER's settings; see 1.3.0.) Only the named keys and bits change
   and `reaper.ini` is backed up first. A setting you change afterwards stays
   yours: a defaults version is never applied twice.
 - New: SWS's track auto colour is turned off by the same defaults (markers

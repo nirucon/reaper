@@ -23,10 +23,11 @@ and change. There is no warranty; you run it at your own risk.
   tarball installs, so REAPER shows up in the launcher and on `PATH`.
 - Checks and tunes the audio environment for realtime work on all three
   distros (`--tune`, see below).
-- Sets a few studio defaults in REAPER once (no looping of new MIDI and
-  imported items, auto-save every 5 minutes, recordings as 24-bit WAV in a
-  `Media` folder) and installs NIRUX Auto Color, which colours tracks by a
-  short name prefix (`--defaults`, see below).
+- Sets a few studio defaults in REAPER once: a project folder layout under
+  `~/Music/Reaper-projects` (one folder per song with `Audio`, `Renders` and
+  `Backups`), no looping of new MIDI and imported items, auto-save every 5
+  minutes, recordings as 24-bit WAV. It also installs NIRUX Auto Color, which
+  colours tracks by a short name prefix (`--defaults`, see below).
 - Optionally checks for updates once a day, on its own.
 
 ## Install
@@ -345,55 +346,97 @@ for the portable tarball install, both when both have a `reaper.ini`):
 1. It writes the studio defaults into `reaper.ini`, once per defaults version.
 2. It installs NIRUX Auto Color into `Scripts/NIRUX/` and starts it with REAPER.
 
-### The defaults (version 1)
+### The defaults (version 2)
 
 REAPER rewrites `reaper.ini` when it exits, so the defaults are only written
 while REAPER is closed. With REAPER running, `--defaults --yes` writes nothing
 at all and exits with **75**, so a program can try again later; with no
 `reaper.ini` yet (REAPER never started) it exits with **76**. 0 means applied
-(or nothing left to do), 1 that something failed.
+(or nothing left to do), 1 that something failed: for example a `reaper.ini`
+without a main section, which is then left completely alone.
 
-Only these keys change, bit by bit where a key is a bit field; every other line
-of the file stays as it is. `reaper.ini` is copied to
-`reaper.ini.reaper-suite-defaults-v1.bak` first.
+The project folder layout:
+
+```
+~/Music/Reaper-projects/          where REAPER proposes to save a new project
+├── SONG/                         one folder per song, made when you save
+│   ├── SONG.RPP
+│   ├── Audio/                    recordings, and imported files are copied here
+│   ├── Renders/                  rendered mixes
+│   └── Backups/                  timestamped .rpp-bak files and auto-saves
+├── _Peaks/                       waveform cache (peak files) of all projects
+└── _Unsaved/                     recordings made before a project is saved
+```
+
+`--defaults` creates `_Peaks` and `_Unsaved` when they are missing. `~` is
+your home directory, written out in full into `reaper.ini`.
 
 | Setting | `reaper.ini` key | Change |
 | --- | --- | --- |
+| Default path to save new projects | `defsavepath` | `~/Music/Reaper-projects` |
+| "Create subdirectory for project" ticked in Save As | `saveFlags` | set bit 1 |
+| Recordings into the project's `Audio` folder | `projdefrecpath` | `Audio` |
+| Imported media copied into that folder | `copyimpmedia` | set bit 1 (REAPER's default) |
+| Renders into the project's `Renders` folder | `defrenderpath` | `Renders` |
+| Timestamped `.rpp-bak` backups | `saveopts` | set bits 1 and 16 |
+| ... in the project's `Backups` folder | `saveopts` | set bit 4096 |
+| ... instead of one large `.rpp-bak` with every version | `saveundostatesproj` | clear bit 512 |
+| Auto-save to a timestamped file in an extra folder | `saveopts` | set bit 8 |
+| ... which is `Backups` in the project folder | `autosavedir` | `Backups` |
+| No second auto-save into `AutoSaves/` | `saveopts` | clear bits 4 and 8192 |
+| Auto-save every 5 minutes | `autosaveint` | `5` |
+| Peak files in one folder | `altpeaks`, `altpeakspath` | set bit 1, `~/Music/Reaper-projects/_Peaks` |
+| Recording path while a project is unsaved | `defrecpath` | `~/Music/Reaper-projects/_Unsaved` |
 | Loop source off for new MIDI items | `loopnewitems` | clear bit 2 |
 | Loop source off for new imported items | `loopnewitems` | clear bit 4 |
-| Timestamped `.rpp-bak` backups | `saveopts` | set bits 1 and 16 |
-| ... instead of one large `.rpp-bak` with every version | `saveundostatesproj` | clear bit 512 |
-| Auto-save to a timestamped file in the project folder (`AutoSaves/`) | `saveopts` | set bit 4 |
-| Auto-save every 5 minutes | `autosaveint` | `5` |
-| Recordings into the project's `Media` folder | `projdefrecpath` | `Media` |
 | Recording format WAV 24-bit, nothing else | `reccfg` (and `reccfg_sz`) | `65766177180001CC` (and `7`) |
 | SWS auto colour for tracks off | `AutoColorEnable` in `sws-autocoloricon.ini` | `0` |
 
-The other bits of `loopnewitems` stay: 8 is recorded items, 16 the loopable
-auto-punch section, 32 glued items. The SWS edit leaves the marker and region
-auto colouring (`AutoColorMarkerEnable`, `AutoColorRegionEnable`) and all your
-SWS rules alone; that file is backed up the same way. REAPER leaves out keys
-that have their default value, so a missing key counts as REAPER's own default
+Bit fields change bit by bit: the other bits of `loopnewitems`, `saveopts`,
+`altpeaks`, `copyimpmedia` and `saveFlags` stay. A key with a value (a path,
+`autosaveint`) gets the value in the table, also when you had another one
+(this is the layout the defaults are for); it is written once per defaults
+version, so a later change of yours stays. REAPER leaves out keys that have
+their default value, so a missing key counts as REAPER's own default
 (`loopnewitems` 14, `saveopts` 12977, `autosaveint` 15, `projdefrecpath`
-`Media`, `reccfg` WAV 24-bit). The media path and the recording format are
-project settings: they apply to new projects, and an existing project keeps
-its own.
+`Media`, `copyimpmedia` 1, `altpeaks` 4, `saveFlags` 0, `reccfg` WAV 24-bit).
+The media path and the recording format are project settings: they apply to
+new projects, and an existing project keeps its own. The SWS edit leaves the
+marker and region auto colouring and all your SWS rules alone.
+
+**How `reaper.ini` is kept safe.** Before anything is written, `reaper.ini` is
+copied to `reaper.ini.reaper-suite-defaults-v2.bak` (and
+`sws-autocoloricon.ini` the same way). Section names are matched the way
+REAPER matches them, without regard to case: the portable tarball writes
+`[reaper]`, packages write `[REAPER]`, and both are the main section. No
+section is ever added. The new file is then checked against the old one: the
+same sections in the same number, no section or key twice, and every line of
+the old file still there except the keys in the table. If any check fails,
+nothing is written, the configuration is not marked as done, and the reason
+is shown (also as `error` in `--defaults-status --json`).
 
 How the keys were found: in an isolated REAPER 7.86 (portable, fresh
-`reaper.ini`, no personal configuration), each checkbox and field was changed
-in REAPER's own Preferences and Project Settings windows and the resulting
-`reaper.ini` diffed after Apply (Preferences: Project, Item Loop Defaults and
-Backups; Project Settings: Media, "Save as default project settings"). Then
-the keys were written by reaper-suite and checked in REAPER:
-`get_config_var_string` returns the new values, a MIDI item made with "Insert
-new MIDI item" and an imported WAV both have `B_LOOPSRC` 0 (1 without the
-defaults), and a new project is saved with `RECORD_PATH "Media"` and a WAV
-24-bit `RECORD_CFG`.
+`reaper.ini`, a fake home directory, no personal configuration), each
+preference was changed in REAPER's own Preferences window and Save As dialog
+and the resulting `reaper.ini` diffed. Then the defaults were written by
+reaper-suite and checked by what REAPER does: Save As opens in
+`~/Music/Reaper-projects` with "Create subdirectory for project" ticked and
+makes `SONG/SONG.RPP`; an imported WAV is copied to `SONG/Audio/`, a
+recording lands there too; a render with the default settings lands in
+`SONG/Renders/`; the timestamped `.rpp-bak` files and the auto-save land in
+`SONG/Backups/` (a relative `autosavedir` is relative to the project folder),
+with no `AutoSaves/` folder; peak files go to `_Peaks`. Last, a `reaper.ini`
+that REAPER itself wrote (lowercase `[reaper]`, with an audio device, a MIDI
+input, `linux_audio_*` settings and paths) went through `--defaults --yes`
+and a REAPER start and clean quit: every one of those settings was still
+there, and REAPER reported the new values.
 
 **Once means once.** The applied version is recorded per configuration in
 `~/.local/state/reaper-suite/studio-defaults.json`. When you change one of
 these settings in REAPER afterwards, no later run puts it back. A later
-defaults version only applies the keys that are new in it.
+defaults version only applies the keys that are new in it. Version 1 (1.2.0)
+could damage `reaper.ini` (see the changelog), so every setting is new in
+version 2 and a configuration that had version 1 gets the full set once.
 
 ### NIRUX Auto Color
 
