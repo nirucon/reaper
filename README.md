@@ -507,11 +507,73 @@ Without NIRUX the file is simply never read. It is installed, updated and
 removed together with Auto Color; a REAPER that is open during the update
 starts it the next time.
 
+### Send to MASTERLAB
+
+Since 1.5.0 a third action comes with Auto Color:
+**Script: NIRUX - Send to MASTERLAB.lua**. It renders premasters of the open
+project and hands them to NIRUMASTERLAB as an album. It needs
+**NIRUMASTERLAB 0.14.0 or newer**, from the NIRUX extra nirux-audio.
+
+The album is named after the project file (`Night Songs.rpp` gives
+`Night Songs`); an unsaved project asks for a name. Everything goes into
+`~/Music/Masters/<Album>/`:
+
+```
+~/Music/Masters/Night Songs/
+├── Premasters/
+│   ├── Intro.wav                 one file per region, named after it
+│   └── Second Song.wav
+├── send-to-masterlab.txt         the list NIRUMASTERLAB reads
+└── Night Songs.nmlab             the NIRUMASTERLAB project (made by the app)
+```
+
+- Each region of the project becomes one premaster, in timeline order. A
+  project without regions becomes one file named after the album. A `/` in
+  a name becomes `-`, and a second region with the same name gets ` (2)`.
+- The premasters are 24-bit WAV at the project's sample rate, the stereo
+  master mix, with no dither and no normalisation. Earlier premasters of the
+  same album are replaced.
+- Limiters, maximizers, clippers and loudness tools on the master (ReaLimit,
+  Pro-L, Ozone, L1/L2/L3, LoudMax, NIRUMASTER and the like) are bypassed for
+  the render and turned on again afterwards. The list notes what was
+  bypassed, and also a plugin that would not bypass.
+- The premasters should peak around -3 dBFS with no master limiter. Where
+  REAPER can measure the files, the list notes the ones that peak above
+  -1 dBFS.
+- Your render settings (file name, folder, format, bounds and the rest) are
+  saved first and put back exactly afterwards, also when a render fails.
+  They belong to the project; `reaper.ini` is not touched.
+
+The list is plain UTF-8 text, one tab separated entry per line:
+
+```
+nirumasterlab-send 1
+project	/home/you/Music/Masters/Night Songs/Night Songs.nmlab
+album	Night Songs
+artist	Niru
+rate	48000
+track	Intro	/home/you/Music/Masters/Night Songs/Premasters/Intro.wav
+note	Master FX bypassed for the render: VST: ReaLimit (Cockos)
+```
+
+The `artist` line is there when the project has an author (File > Project
+settings > Notes, or the render metadata). The action then starts
+`nirumasterlab --send` with the list in the background, so REAPER stays
+free. NIRUMASTERLAB creates the album project, or updates it: a track with
+the same title gets the new mix and keeps its settings, new titles are added
+at the end. When NIRUMASTERLAB is missing or older than 0.14.0, a message
+says so and the premasters and the list stay where they are. All went well:
+one line in REAPER's console. Something went wrong: a message box.
+
+The action is registered in REAPER's action list by Auto Color when REAPER
+starts (REAPER writes `reaper-kb.ini` itself); after an update, restart
+REAPER once to see it. Give it a key or a toolbar button like any action.
+
 SWS has its own track auto colour, which would fight this one, so the
 defaults turn SWS's track colouring off (markers and regions keep using SWS).
 
 `reaper-suite --autocolor-remove` (also run by `./uninstall.sh`) removes the
-scripts, the block in `__startup.lua` and the two actions; a rules file you
+scripts, the block in `__startup.lua` and the NIRUX actions; a rules file you
 edited stays. **The colours already on your tracks stay, and so do the studio
 defaults in `reaper.ini`.**
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0
+
+- New: the action "NIRUX - Send to MASTERLAB", installed with NIRUX Auto
+  Color into `Scripts/NIRUX/`. It renders the project's premasters (one
+  24-bit WAV per region in timeline order, or the whole project) into
+  `~/Music/Masters/<Album>/Premasters/`, writes
+  `~/Music/Masters/<Album>/send-to-masterlab.txt` and starts
+  `nirumasterlab --send` with it in the background. Needs NIRUMASTERLAB
+  0.14.0 or newer (nirux-audio); without it the files are still made.
+- Limiters, maximizers, clippers and loudness tools on the master are
+  bypassed for the render and turned on again afterwards. The project's own
+  render settings are saved before and restored after, also when a render
+  fails. Nothing is written into `reaper.ini` or `reaper-kb.ini`: Auto Color
+  registers the new action through REAPER when REAPER starts.
+- An installed Auto Color gets the action with the update (`install.sh`,
+  `--self-update`, `--autocolor-refresh`); `--autocolor-remove` removes it.
+
 ## 1.4.0
 
 - New: the NIRUX status lamp, `Scripts/NIRUX/nirux_status.lua`, started from

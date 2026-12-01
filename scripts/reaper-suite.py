@@ -29,7 +29,7 @@ import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
