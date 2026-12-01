@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0
+
+- New: the NIRUX status lamp, `Scripts/NIRUX/nirux_status.lua`, started from
+  the same marked block in `Scripts/__startup.lua` as NIRUX Auto Color. It
+  writes one line to `$XDG_RUNTIME_DIR/nirux-reaper-UID.state` when REAPER
+  starts or stops recording or arming tracks (`recording`, `armed` or
+  `idle`, with REAPER's pid), and `idle` when REAPER exits. NIRUX 0.12.412
+  shows it as a recording lamp on a Keychron keyboard. It checks the play
+  state on each background pass and the armed tracks a few times a second,
+  and writes only on a change.
+- An installed Auto Color gets the lamp with the update (`install.sh`,
+  `--self-update`, `--autocolor-refresh`): the startup block is replaced in
+  place, once, and the rest of `__startup.lua` stays as it is.
+  `--autocolor-remove` removes the lamp too.
+- A script file that is missing from a half-done self-update is skipped
+  instead of stopping the install.
+
 ## 1.3.0
 
 - Fixed, serious: in 1.2.0, `--defaults` could destroy REAPER's settings.

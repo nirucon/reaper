@@ -508,6 +508,38 @@ class AutoColorInstall(Base):
         self.assertEqual(startup.read_text(), "-- mine\n")
         self.assertEqual(kb.read_text(), 'KEY 1 65 40001 0\nSCR 4 0 RS2 "Custom: x.lua" "x.lua"\n')
 
+    def test_status_lamp_comes_with_auto_color(self):
+        studio.install_autocolor(self.res)
+        nirux = self.res / "Scripts" / "NIRUX"
+        self.assertTrue((nirux / "nirux_status.lua").is_file())
+        startup = (self.res / "Scripts" / "__startup.lua").read_text()
+        self.assertEqual(startup.count("nirux_status.lua"), 1)
+        self.assertEqual(startup.count(studio.STARTUP_BEGIN), 1)
+        studio.remove_autocolor(self.res, running=False)
+        self.assertFalse((nirux / "nirux_status.lua").exists())
+
+    def test_refresh_upgrades_a_1_3_block_once(self):
+        # A REAPER set up by 1.3.0: the old block (Auto Color only) and the
+        # user's own code around it. A refresh adds the status lamp to the
+        # same block, once, and a second refresh changes nothing.
+        old_block = (f"{studio.STARTUP_BEGIN}\n-- Starts NIRUX Auto Color with REAPER.\n"
+                     "do\n  dofile(path).startup()\nend\n"
+                     f"{studio.STARTUP_END}\n")
+        nirux = self.res / "Scripts" / "NIRUX"
+        nirux.mkdir(parents=True)
+        for name, src in studio.SCRIPT_FILES.items():
+            if name != "nirux_status.lua":
+                (nirux / name).write_text((studio.LUA_DIR / src).read_text())
+        (nirux / studio.RULES_NAME).write_text(studio.default_rules_text())
+        startup = self.res / "Scripts" / "__startup.lua"
+        startup.write_text("-- mine\n\n" + old_block + "-- after\n")
+        done = studio.install_autocolor(self.res, refresh_only=True)
+        self.assertIn("script nirux_status.lua", done)
+        text = startup.read_text()
+        self.assertEqual(text, "-- mine\n\n" + studio.STARTUP_BLOCK + "-- after\n")
+        self.assertEqual(studio.install_autocolor(self.res, refresh_only=True), [])
+        self.assertEqual(startup.read_text(), text)
+
     def test_refresh_does_not_install(self):
         self.assertEqual(studio.install_autocolor(self.res, refresh_only=True), [])
         self.assertFalse((self.res / "Scripts").exists())

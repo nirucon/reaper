@@ -8,7 +8,9 @@ Two things live here:
   else in the file stays byte for byte. A version that was applied is never
   applied again, so a setting you change afterwards stays yours.
 * NIRUX Auto Color: a ReaScript that colours tracks by name prefix, installed
-  into <resource>/Scripts/NIRUX/ and started from Scripts/__startup.lua.
+  into <resource>/Scripts/NIRUX/ and started from Scripts/__startup.lua, with
+  the NIRUX status lamp (a tiny file that tells NIRUX when REAPER records or
+  has a track armed, for the keyboard lamp) started from the same block.
 
 The reaper.ini keys were found by changing each preference in REAPER 7.86's
 own Preferences and Project Settings windows and diffing reaper.ini, then
@@ -42,6 +44,7 @@ SCRIPT_FILES = {
     "nirux_autocolor.lua": "nirux_autocolor.lua",
     "NIRUX - Auto Color (toggle).lua": "nirux_autocolor_toggle.lua",
     "NIRUX - Recolour all tracks now.lua": "nirux_autocolor_recolor.lua",
+    "nirux_status.lua": "nirux_status.lua",
 }
 RULES_NAME = "nirux-autocolor.ini"
 STARTUP_NAME = "__startup.lua"
@@ -55,6 +58,15 @@ do
   if reaper.file_exists(path) then
     local ok, err = pcall(function() dofile(path).startup() end)
     if not ok then reaper.ShowConsoleMsg("NIRUX Auto Color: " .. tostring(err) .. "\\n") end
+  end
+end
+-- The NIRUX status lamp: tells NIRUX when REAPER records or has a track
+-- armed (a red keyboard lamp on a Keychron). It only writes a tiny file.
+do
+  local path = reaper.GetResourcePath() .. "/Scripts/NIRUX/nirux_status.lua"
+  if reaper.file_exists(path) then
+    local ok, err = pcall(function() dofile(path).startup() end)
+    if not ok then reaper.ShowConsoleMsg("NIRUX status lamp: " .. tostring(err) .. "\\n") end
   end
 end
 {STARTUP_END}
@@ -601,6 +613,8 @@ def install_autocolor(rdir: Path, *, refresh_only: bool = False, dry_run: bool =
     if not dry_run:
         dest.mkdir(parents=True, exist_ok=True)
     for name, src in SCRIPT_FILES.items():
+        if not (LUA_DIR / src).is_file():
+            continue  # a half-done self-update from an older version
         content = _read(LUA_DIR / src)
         target = dest / name
         try:

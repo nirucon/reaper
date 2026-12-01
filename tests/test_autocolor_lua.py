@@ -34,6 +34,16 @@ class AutoColorLua(unittest.TestCase):
         self.assertEqual(res.returncode, 0, out)
         self.assertIn("ok ", out)
 
+    def test_status_spec(self):
+        cmd = lua_command()
+        if not cmd:
+            self.skipTest("no Lua interpreter (lua, luajit or nvim)")
+        res = subprocess.run(cmd + [str(ROOT / "tests" / "status_spec.lua"), str(ROOT)],
+                             capture_output=True, text=True, timeout=60, cwd=ROOT)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("ok ", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -492,6 +492,21 @@ clearly marked block at the end of `Scripts/__startup.lua`; anything else in
 that file stays as it is. Updates of reaper-suite (`install.sh`,
 `--self-update`) bring an installed Auto Color up to date.
 
+### NIRUX status lamp
+
+Since 1.4.0 the same startup block also starts `Scripts/NIRUX/nirux_status.lua`.
+It tells NIRUX whether REAPER is recording or has a track armed, so a Keychron
+keyboard can show a recording lamp (`nirux keyboard`, NIRUX 0.12.412 and
+later). It looks at the play state on every pass of REAPER's background loop
+and at the armed tracks a few times a second, and only when that changes it
+writes one line, `recording PID`, `armed PID` or `idle PID`, to
+`$XDG_RUNTIME_DIR/nirux-reaper-UID.state` (or `/tmp` without a runtime
+folder). When REAPER exits it writes `idle`; after a crash NIRUX sees that the
+process is gone. It writes nothing else: not your projects, not `reaper.ini`.
+Without NIRUX the file is simply never read. It is installed, updated and
+removed together with Auto Color; a REAPER that is open during the update
+starts it the next time.
+
 SWS has its own track auto colour, which would fight this one, so the
 defaults turn SWS's track colouring off (markers and regions keep using SWS).
 

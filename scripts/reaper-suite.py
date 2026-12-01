@@ -29,7 +29,7 @@ import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
@@ -38,7 +38,7 @@ SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
               "scripts/reapertui.py", "scripts/reaperstudio.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
-              "scripts/lua/nirux_autocolor_recolor.lua")
+              "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 
