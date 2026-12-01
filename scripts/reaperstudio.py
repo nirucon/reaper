@@ -10,7 +10,12 @@ Two things live here:
 * NIRUX Auto Color: a ReaScript that colours tracks by name prefix, installed
   into <resource>/Scripts/NIRUX/ and started from Scripts/__startup.lua, with
   the NIRUX status lamp (a tiny file that tells NIRUX when REAPER records or
-  has a track armed, for the keyboard lamp) started from the same block.
+  has a track armed, for the keyboard lamp) started from the same block, and
+  the action "NIRUX - Send to MASTERLAB" (renders premasters for
+  NIRUMASTERLAB). Auto Color registers the actions in REAPER's action list
+  when REAPER starts (AddRemoveReaScript: REAPER writes reaper-kb.ini
+  itself); reaper-suite never writes reaper-kb.ini, it only takes our lines
+  out on removal.
 
 The reaper.ini keys were found by changing each preference in REAPER 7.86's
 own Preferences and Project Settings windows and diffing reaper.ini, then
@@ -45,6 +50,8 @@ SCRIPT_FILES = {
     "NIRUX - Auto Color (toggle).lua": "nirux_autocolor_toggle.lua",
     "NIRUX - Recolour all tracks now.lua": "nirux_autocolor_recolor.lua",
     "nirux_status.lua": "nirux_status.lua",
+    "nirux_send_to_masterlab.lua": "nirux_send_to_masterlab.lua",
+    "NIRUX - Send to MASTERLAB.lua": "nirux_send_to_masterlab_run.lua",
 }
 RULES_NAME = "nirux-autocolor.ini"
 STARTUP_NAME = "__startup.lua"
@@ -706,7 +713,7 @@ def remove_autocolor(rdir: Path, *, running: bool | None = None) -> list[str]:
                 done.append("action list entries stay until reaper-suite runs with REAPER closed")
             else:
                 _write_atomic(kb, new)
-                done.append("removed the two actions from the action list")
+                done.append("removed the NIRUX actions from the action list")
     return done
 
 

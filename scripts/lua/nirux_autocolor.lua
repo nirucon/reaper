@@ -253,12 +253,23 @@ function M.pass(proj, rules, dry)
   return changed
 end
 
+-- The other NIRUX actions installed next to this script, registered in the
+-- action list when REAPER starts.
+M.ACTION_SCRIPTS = { "NIRUX - Recolour all tracks now.lua", "NIRUX - Send to MASTERLAB.lua" }
+
 -- The toggle action's command ID (registering the scripts in the action list
--- on the way, which REAPER does once and then returns the same ID).
+-- on the way, which REAPER does once and then returns the same ID). Only the
+-- last call commits reaper-kb.ini, and REAPER writes it itself.
 function M.register_actions()
   local dir = M.dir()
-  local id = reaper.AddRemoveReaScript(true, 0, dir .. M.TOGGLE_SCRIPT, false)
-  reaper.AddRemoveReaScript(true, 0, dir .. "NIRUX - Recolour all tracks now.lua", true)
+  local present = {}
+  for _, name in ipairs(M.ACTION_SCRIPTS) do
+    if reaper.file_exists(dir .. name) then present[#present + 1] = name end
+  end
+  local id = reaper.AddRemoveReaScript(true, 0, dir .. M.TOGGLE_SCRIPT, #present == 0)
+  for i, name in ipairs(present) do
+    reaper.AddRemoveReaScript(true, 0, dir .. name, i == #present)
+  end
   return id
 end
 

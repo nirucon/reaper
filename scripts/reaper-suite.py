@@ -38,7 +38,8 @@ SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
               "scripts/reapertui.py", "scripts/reaperstudio.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
-              "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua")
+              "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua",
+              "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 

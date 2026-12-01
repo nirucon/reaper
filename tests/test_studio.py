@@ -556,6 +556,105 @@ class AutoColorInstall(Base):
             self.assertIn(line, text)
 
 
+class SendToMasterlabInstall(Base):
+    """The "NIRUX - Send to MASTERLAB" action comes with Auto Color. It is
+    registered by REAPER itself when Auto Color starts (AddRemoveReaScript),
+    so installing it writes neither reaper.ini nor reaper-kb.ini."""
+
+    SEND = "NIRUX - Send to MASTERLAB.lua"
+    KB = ('KEY 1 65 40001 0\n'
+          'SCR 4 0 RS1 "Custom: NIRUX - Auto Color (toggle).lua" "NIRUX/NIRUX - Auto Color (toggle).lua"\n'
+          'SCR 4 0 RS9 "Custom: NIRUX - Send to MASTERLAB.lua" "NIRUX/NIRUX - Send to MASTERLAB.lua"\n'
+          'SCR 4 0 RS2 "Custom: x.lua" "x.lua"\n'
+          'ACT 0 0 "abc" "Custom: mine" 40001 40002\n')
+
+    def setUp(self):
+        super().setUp()
+        self.kb = self.res / "reaper-kb.ini"
+        self.kb.write_text(self.KB)
+        self.nirux = self.res / "Scripts" / "NIRUX"
+
+    def snapshot(self):
+        return (self.res / "reaper.ini").read_bytes(), self.kb.read_bytes()
+
+    def test_installed_next_to_auto_color(self):
+        before = self.snapshot()
+        done = studio.install_autocolor(self.res)
+        self.assertIn(f"script {self.SEND}", done)
+        self.assertEqual((self.nirux / self.SEND).read_text(),
+                         (studio.LUA_DIR / "nirux_send_to_masterlab_run.lua").read_text())
+        self.assertEqual((self.nirux / "nirux_send_to_masterlab.lua").read_text(),
+                         (studio.LUA_DIR / "nirux_send_to_masterlab.lua").read_text())
+        # The action loads the module from where it is installed.
+        self.assertIn('"/Scripts/NIRUX/nirux_send_to_masterlab.lua"', (self.nirux / self.SEND).read_text())
+        self.assertEqual(self.snapshot(), before, "reaper.ini and reaper-kb.ini untouched")
+        self.assertEqual(studio.install_autocolor(self.res), [])  # idempotent
+        self.assertEqual(self.snapshot(), before)
+
+    def test_refresh_of_a_1_4_install_adds_it_once(self):
+        studio.install_autocolor(self.res)
+        (self.nirux / self.SEND).unlink()
+        (self.nirux / "nirux_send_to_masterlab.lua").unlink()
+        startup = (self.res / "Scripts" / "__startup.lua").read_text()
+        before = self.snapshot()
+        done = studio.install_autocolor(self.res, refresh_only=True)
+        self.assertEqual(sorted(done), sorted([f"script {self.SEND}", "script nirux_send_to_masterlab.lua"]))
+        self.assertEqual(studio.install_autocolor(self.res, refresh_only=True), [])
+        self.assertEqual((self.res / "Scripts" / "__startup.lua").read_text(), startup)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_not_installed_without_auto_color(self):
+        self.assertEqual(studio.install_autocolor(self.res, refresh_only=True), [])
+        self.assertFalse((self.nirux / self.SEND).exists())
+
+    def test_remove_takes_only_our_action_lines(self):
+        studio.install_autocolor(self.res)
+        ini = (self.res / "reaper.ini").read_bytes()
+        studio.remove_autocolor(self.res, running=False)
+        self.assertFalse((self.nirux / self.SEND).exists())
+        self.assertFalse((self.nirux / "nirux_send_to_masterlab.lua").exists())
+        kept = [line for line in self.KB.splitlines(keepends=True) if "NIRUX/" not in line]
+        self.assertEqual(self.kb.read_text(), "".join(kept))
+        self.assertIn('SCR 4 0 RS2 "Custom: x.lua" "x.lua"', self.kb.read_text())
+        self.assertEqual((self.res / "reaper.ini").read_bytes(), ini)
+        after = self.kb.read_bytes()
+        studio.remove_autocolor(self.res, running=False)  # idempotent
+        self.assertEqual(self.kb.read_bytes(), after)
+
+    def test_remove_while_running_leaves_the_action_list(self):
+        studio.install_autocolor(self.res)
+        done = studio.remove_autocolor(self.res, running=True)
+        self.assertEqual(self.kb.read_text(), self.KB)
+        self.assertTrue(any("stay until" in d for d in done))
+
+    def test_self_update_fetches_every_script(self):
+        cli = load_cli()
+        for src in studio.SCRIPT_FILES.values():
+            self.assertTrue((studio.LUA_DIR / src).is_file(), src)
+            self.assertIn(f"scripts/lua/{src}", cli.SELF_FILES)
+
+    def test_install_sh_refreshes_a_temporary_reaper(self):
+        # The real installer, with HOME and the REAPER resource folder both
+        # temporary: an installed Auto Color gets the new action, and
+        # reaper.ini and reaper-kb.ini stay byte for byte.
+        import shutil
+        import subprocess
+        studio.install_autocolor(self.res)
+        (self.nirux / self.SEND).unlink()
+        before = self.snapshot()
+        root = Path(__file__).resolve().parents[1]
+        env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+               "REAPER_SUITE_RESOURCE_DIRS": str(self.res),
+               "REAPER_SUITE_STATE": str(self.state), "XDG_CACHE_HOME": str(self.tmp / "cache")}
+        res = subprocess.run(["bash", str(root / "install.sh")], env=env, capture_output=True,
+                             text=True, timeout=120)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.nirux / self.SEND).is_file())
+        self.assertTrue((self.home / ".local/share/reaper-suite/lua/nirux_send_to_masterlab.lua").is_file())
+        self.assertEqual(self.snapshot(), before)
+        shutil.rmtree(self.home / ".local", ignore_errors=True)
+
+
 class Once(Base):
     def test_applied_once_and_never_again(self):
         (self.res / studio.SWS_AUTOCOLOR_FILE).write_text(SWS_INI)
