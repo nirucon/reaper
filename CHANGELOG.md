@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.6.0
+
+- New: studio keys, a versioned set of REAPER shortcuts written into
+  `reaper-kb.ini` once per keys version (`reaper-suite --keys`, also from
+  `--defaults` and from NIRUX on install and `nirux extras update`): E
+  delete the take and record again, Alt+E stop and save, Shift+E save and
+  record again at once (new custom action 40667, 1013), C metronome, Shift+C
+  count-in before recording, Ctrl+Alt+C pre-roll before recording, R arm the
+  selected tracks, I input monitoring on/off, N a new track named with an
+  Auto Color prefix (`v Lead` becomes `V: Lead`), Alt+M Send to MASTERLAB,
+  F3 panic. E and Alt+E keep the IDs of the existing custom actions, so a
+  configuration that has them gets no duplicate.
+- Written only while REAPER is closed (exit 75 otherwise, applied next
+  time), merged and never clobbered: a key you bound to another action keeps
+  your binding and is reported as skipped. A timestamped backup of
+  `reaper-kb.ini` comes first; `--keys off` removes exactly the added lines,
+  `--keys on` puts them back, `--keys status [--json]` lists every key.
+- New: the FCB1010 pedal layout. `reaper-suite --pedal learn [0|1|exp]`
+  walks two banks of ten switches (Record, Tracks) and the two expression
+  pedals (master volume, metronome volume) and learns what the board sends
+  (Program Change, CC or note, any channel, any firmware) through the ALSA
+  sequencer. The mapping is written as REAPER's own MIDI shortcuts and kept
+  in `reaper-suite-pedal.json` in the REAPER folder, which survives REAPER
+  updates and moves with shared profiles. `--pedal show`, `--pedal reset`
+  (puts back bindings of yours it replaced), `--pedal apply`. Expression
+  pedals glide at 30 dB per second, so the level cannot jump. A printable
+  cheat sheet is in `docs/fcb1010-cheatsheet.svg`.
+- Studio defaults version 3: pre-roll before recording on (2 measures),
+  pre-roll before playback off. Configurations with version 2 get only this,
+  once, while REAPER is closed.
+- Every command ID, default key, `reaper-kb.ini` encoding and `reaper.ini`
+  key was checked against REAPER 7.82 in a private, temporary REAPER (see
+  the README).
+- `install.sh` and `--self-update` install the new modules and scripts.
+
 ## 1.5.0
 
 - New: the action "NIRUX - Send to MASTERLAB", installed with NIRUX Auto

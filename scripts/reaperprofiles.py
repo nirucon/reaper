@@ -27,7 +27,8 @@ SHARED_KEYS = frozenset({
     "transport_dock", "transport_dock_pos", "transport_vis",
 })
 SHARED_PATH_KEYS = frozenset({"defsavepath", "defrecpath", "altpeakspath"})
-SHARED_FILES = frozenset({"reaper-kb.ini", "reaper-menu.ini", "reaper-mouse.ini"})
+# reaper-suite-pedal.json: the learned FCB1010 pedal layout (reaperkeys.py).
+SHARED_FILES = frozenset({"reaper-kb.ini", "reaper-menu.ini", "reaper-mouse.ini", "reaper-suite-pedal.json"})
 MACHINE_FILES = frozenset({"reaper-midihw-linux.ini", "reaper-midihw-alsa.ini", "reaper-midihw.ini"})
 MACHINE_PREFIXES = ("alsa_", "jack_", "linux_audio_", "linux_auto_", "linux_mlock", "audioclose",
                     "csurf_", "midiinflag", "midiins", "midiouts", "midilat")

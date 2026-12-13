@@ -33,7 +33,7 @@ from pathlib import Path
 
 import reaperlib as core
 
-DEFAULTS_VERSION = 2
+DEFAULTS_VERSION = 3
 STATE_FILE = "studio-defaults.json"
 
 # Exit codes of `--defaults --yes`, for NIRUX: 0 applied (or nothing left),
@@ -74,6 +74,15 @@ do
   if reaper.file_exists(path) then
     local ok, err = pcall(function() dofile(path).startup() end)
     if not ok then reaper.ShowConsoleMsg("NIRUX status lamp: " .. tostring(err) .. "\\n") end
+  end
+end
+-- NIRUX studio keys: the glide for the FCB1010 expression pedals (master
+-- and metronome volume). Idle until a pedal moves.
+do
+  local path = reaper.GetResourcePath() .. "/Scripts/NIRUX/nirux_studiokeys.lua"
+  if reaper.file_exists(path) then
+    local ok, err = pcall(function() dofile(path).startup() end)
+    if not ok then reaper.ShowConsoleMsg("NIRUX studio keys: " .. tostring(err) .. "\\n") end
   end
 end
 {STARTUP_END}
@@ -318,7 +327,7 @@ class Setting:
     # REAPER's value when the key is absent (REAPER leaves out many keys that
     # have their default value). Measured in REAPER 7.86.
     absent: int | str | None = None
-    kind: str = "bits"  # bits | value | reccfg
+    kind: str = "bits"  # bits | value | number | reccfg
 
     def target(self) -> str | None:
         return None if self.value is None else expand(self.value)
@@ -341,6 +350,17 @@ class Setting:
             if current is None or reccfg_is_wav24(current):
                 return None
             return WAV24_RECCFG
+        if self.kind == "number":
+            # A number REAPER writes as a float ("2.00000000000000"): equal
+            # values are left alone.
+            want = float(self.value)
+            have = current if current is not None else self.absent
+            try:
+                if have is not None and float(str(have).strip()) == want:
+                    return None
+            except ValueError:
+                pass
+            return self.value
         if self.kind == "value":
             want = self.target()
             have = current if current is not None else self.absent
@@ -390,6 +410,14 @@ class Setting:
 #     defrenderpath is relative to the project directory.
 #   altpeaks: 1 store all peak caches in altpeakspath; absent = 4.
 #   reccfg: the recording format of new projects; absent = WAV 24-bit.
+#
+# Defaults version 3 (reaper-suite 1.6.0), measured in REAPER 7.82 the same
+# way (Metronome/pre-roll settings window, get_config_var_string, reaper.ini
+# diff):
+#   preroll: 1 pre-roll before playback, 2 pre-roll before recording;
+#     absent = 0. "Pre-roll: Toggle pre-roll on record" (41819) flips bit 2.
+#   prerollmeas: the pre-roll length in measures (REAPER writes a float);
+#     absent = 2.
 SETTINGS: tuple[Setting, ...] = (
     Setting("loopnewitems", 2, "Loop source off for new MIDI items and imported items",
             clear_bits=2 | 4, absent=14),
@@ -417,6 +445,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("defrecpath", 2, f"Recordings of unsaved projects into {PROJECTS_DIR}/_Unsaved",
             kind="value", value=PROJECTS_DIR + "/_Unsaved", absent=""),
     Setting("reccfg", 2, "Recording format WAV 24-bit only", kind="reccfg"),
+    Setting("preroll", 3, "Pre-roll before recording on (playback without pre-roll)",
+            set_bits=2, clear_bits=1, absent=0),
+    Setting("prerollmeas", 3, "Pre-roll length 2 measures", kind="number", value="2", absent="2"),
 )
 SWS_SINCE = 2
 SWS_LABEL = "SWS auto colour for tracks off (markers and regions stay)"
@@ -616,10 +647,16 @@ def install_autocolor(rdir: Path, *, refresh_only: bool = False, dry_run: bool =
     done: list[str] = []
     dest = rdir / "Scripts" / SCRIPTS_SUBDIR
     if refresh_only and not autocolor_installed(rdir):
-        return done
+        import reaperkeys
+        return [] if dry_run else reaperkeys.refresh_scripts(rdir)
     if not dry_run:
         dest.mkdir(parents=True, exist_ok=True)
-    for name, src in SCRIPT_FILES.items():
+    import reaperkeys
+    files = list(SCRIPT_FILES.items())
+    # The studio keys' scripts are refreshed where they are installed (the
+    # keys install them; Auto Color does not need them).
+    files += [(n, s) for n, s in reaperkeys.KEY_SCRIPT_FILES.items() if (dest / n).is_file()]
+    for name, src in files:
         if not (LUA_DIR / src).is_file():
             continue  # a half-done self-update from an older version
         content = _read(LUA_DIR / src)

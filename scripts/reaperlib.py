@@ -2913,7 +2913,11 @@ def install_noir_theme(*, variant: str = "auto") -> Path:
 
 
 def reaper_running() -> bool:
-    """Whether REAPER is running, in which case it owns reaper.ini."""
+    """Whether REAPER is running, in which case it owns reaper.ini.
+    REAPER_SUITE_REAPER_RUNNING=0/1 decides instead (for the tests)."""
+    forced = os.environ.get("REAPER_SUITE_REAPER_RUNNING")
+    if forced in ("0", "1"):
+        return forced == "1"
     for name in ("reaper", "REAPER"):
         if run(["pgrep", "-x", name]).returncode == 0:
             return True

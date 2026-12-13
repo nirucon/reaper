@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="760" viewBox="0 0 1040 760" font-family="DejaVu Sans, Verdana, sans-serif">
+<title>FCB1010 cheat sheet for REAPER (reaper-suite)</title>
+<rect width="1040" height="760" fill="#ffffff"/>
+<text x="40" y="52" fill="#16181c" font-size="26" font-weight="bold">FCB1010 for REAPER</text>
+<text x="40" y="78" fill="#5a5f66" font-size="13">reaper-suite studio layout. Learn it with: reaper-suite --pedal learn. Keyboard key in the corner.</text>
+<text x="40" y="122" fill="#c8553d" font-size="18" font-weight="bold">BANK 0</text>
+<text x="118" y="122" fill="#16181c" font-size="18">Record</text>
+<rect x="40" y="248" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="62" cy="270" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="62" y="275" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">1</text>
+<text x="180" y="274" fill="#5a5f66" font-size="11" text-anchor="end">E</text>
+<text x="54" y="310" fill="#16181c" font-size="17" font-weight="bold">Retake</text>
+<text x="54" y="330" fill="#5a5f66" font-size="11">delete take, record again</text>
+<rect x="204" y="248" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="226" cy="270" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="226" y="275" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">2</text>
+<text x="344" y="274" fill="#5a5f66" font-size="11" text-anchor="end">Alt+E</text>
+<text x="218" y="310" fill="#16181c" font-size="17" font-weight="bold">Stop + save</text>
+<rect x="368" y="248" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="390" cy="270" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="390" y="275" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">3</text>
+<text x="508" y="274" fill="#5a5f66" font-size="11" text-anchor="end">Shift+E</text>
+<text x="382" y="310" fill="#16181c" font-size="17" font-weight="bold">Save + retake</text>
+<text x="382" y="330" fill="#5a5f66" font-size="11">save take, record again</text>
+<rect x="532" y="248" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="554" cy="270" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="554" y="275" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">4</text>
+<text x="672" y="274" fill="#5a5f66" font-size="11" text-anchor="end">Space</text>
+<text x="546" y="310" fill="#16181c" font-size="17" font-weight="bold">Play / stop</text>
+<rect x="696" y="248" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="718" cy="270" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="718" y="275" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">5</text>
+<text x="836" y="274" fill="#5a5f66" font-size="11" text-anchor="end">Ctrl+Z</text>
+<text x="710" y="310" fill="#16181c" font-size="17" font-weight="bold">Undo</text>
+<rect x="40" y="138" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="62" cy="160" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="62" y="165" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">6</text>
+<text x="180" y="164" fill="#5a5f66" font-size="11" text-anchor="end">C</text>
+<text x="54" y="200" fill="#16181c" font-size="17" font-weight="bold">Metronome</text>
+<text x="54" y="220" fill="#5a5f66" font-size="11">on / off</text>
+<rect x="204" y="138" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="226" cy="160" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="226" y="165" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">7</text>
+<text x="344" y="164" fill="#5a5f66" font-size="11" text-anchor="end">Shift+C</text>
+<text x="218" y="200" fill="#16181c" font-size="17" font-weight="bold">Count-in</text>
+<text x="218" y="220" fill="#5a5f66" font-size="11">on / off</text>
+<rect x="368" y="138" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="390" cy="160" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="390" y="165" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">8</text>
+<text x="508" y="164" fill="#5a5f66" font-size="11" text-anchor="end">[</text>
+<text x="382" y="200" fill="#16181c" font-size="17" font-weight="bold">Back</text>
+<text x="382" y="220" fill="#5a5f66" font-size="11">previous marker, start</text>
+<rect x="532" y="138" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="554" cy="160" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="554" y="165" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">9</text>
+<text x="546" y="200" fill="#16181c" font-size="17" font-weight="bold">Loop</text>
+<text x="546" y="220" fill="#5a5f66" font-size="11">repeat on / off</text>
+<rect x="696" y="138" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="718" cy="160" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="718" y="165" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">10</text>
+<text x="836" y="164" fill="#5a5f66" font-size="11" text-anchor="end">M</text>
+<text x="710" y="200" fill="#16181c" font-size="17" font-weight="bold">Marker</text>
+<text x="710" y="220" fill="#5a5f66" font-size="11">at play position</text>
+<text x="40" y="388" fill="#c8553d" font-size="18" font-weight="bold">BANK 1</text>
+<text x="118" y="388" fill="#16181c" font-size="18">Tracks</text>
+<rect x="40" y="514" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="62" cy="536" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="62" y="541" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">1</text>
+<text x="54" y="576" fill="#16181c" font-size="17" font-weight="bold">Track up</text>
+<text x="54" y="596" fill="#5a5f66" font-size="11">select previous</text>
+<rect x="204" y="514" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="226" cy="536" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="226" y="541" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">2</text>
+<text x="218" y="576" fill="#16181c" font-size="17" font-weight="bold">Track down</text>
+<text x="218" y="596" fill="#5a5f66" font-size="11">select next</text>
+<rect x="368" y="514" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="390" cy="536" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="390" y="541" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">3</text>
+<text x="508" y="540" fill="#5a5f66" font-size="11" text-anchor="end">R</text>
+<text x="382" y="576" fill="#16181c" font-size="17" font-weight="bold">Arm</text>
+<text x="382" y="596" fill="#5a5f66" font-size="11">selected tracks</text>
+<rect x="532" y="514" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="554" cy="536" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="554" y="541" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">4</text>
+<text x="672" y="540" fill="#5a5f66" font-size="11" text-anchor="end">I</text>
+<text x="546" y="576" fill="#16181c" font-size="17" font-weight="bold">Monitor</text>
+<text x="546" y="596" fill="#5a5f66" font-size="11">input on / off</text>
+<rect x="696" y="514" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="718" cy="536" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="718" y="541" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">5</text>
+<text x="710" y="576" fill="#16181c" font-size="17" font-weight="bold">Mute</text>
+<text x="710" y="596" fill="#5a5f66" font-size="11">selected tracks</text>
+<rect x="40" y="404" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="62" cy="426" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="62" y="431" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">6</text>
+<text x="54" y="466" fill="#16181c" font-size="17" font-weight="bold">Solo</text>
+<text x="54" y="486" fill="#5a5f66" font-size="11">selected tracks</text>
+<rect x="204" y="404" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="226" cy="426" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="226" y="431" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">7</text>
+<text x="218" y="466" fill="#16181c" font-size="17" font-weight="bold">Take &lt;</text>
+<text x="218" y="486" fill="#5a5f66" font-size="11">previous take</text>
+<rect x="368" y="404" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="390" cy="426" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="390" y="431" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">8</text>
+<text x="382" y="466" fill="#16181c" font-size="17" font-weight="bold">Take &gt;</text>
+<text x="382" y="486" fill="#5a5f66" font-size="11">next take</text>
+<rect x="532" y="404" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="554" cy="426" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="554" y="431" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">9</text>
+<text x="672" y="430" fill="#5a5f66" font-size="11" text-anchor="end">Alt+M</text>
+<text x="546" y="466" fill="#16181c" font-size="17" font-weight="bold">MASTERLAB</text>
+<text x="546" y="486" fill="#5a5f66" font-size="11">send premasters</text>
+<rect x="696" y="404" width="150" height="96" rx="10" fill="#f3f1ec" stroke="#c9c5bc"/>
+<circle cx="718" cy="426" r="13" fill="none" stroke="#c8553d" stroke-width="2"/>
+<text x="718" y="431" fill="#16181c" font-size="13" text-anchor="middle" font-weight="bold">10</text>
+<text x="836" y="430" fill="#5a5f66" font-size="11" text-anchor="end">F3</text>
+<text x="710" y="466" fill="#16181c" font-size="17" font-weight="bold">Panic</text>
+<text x="710" y="486" fill="#5a5f66" font-size="11">all notes off</text>
+<rect x="866" y="138" width="168" height="250" rx="14" fill="#f3f1ec" stroke="#c9c5bc"/>
+<rect x="906" y="166" width="88" height="150" rx="8" fill="#e6e2d9" stroke="#c8553d" stroke-width="2"/>
+<text x="950" y="253" fill="#16181c" font-size="40" text-anchor="middle" font-weight="bold">A</text>
+<text x="950" y="346" fill="#16181c" font-size="15" text-anchor="middle" font-weight="bold">Master volume</text>
+<text x="950" y="366" fill="#5a5f66" font-size="11" text-anchor="middle">heel silent, toe 0 dB</text>
+<rect x="866" y="438" width="168" height="250" rx="14" fill="#f3f1ec" stroke="#c9c5bc"/>
+<rect x="906" y="466" width="88" height="150" rx="8" fill="#e6e2d9" stroke="#c8553d" stroke-width="2"/>
+<text x="950" y="553" fill="#16181c" font-size="40" text-anchor="middle" font-weight="bold">B</text>
+<text x="950" y="646" fill="#16181c" font-size="15" text-anchor="middle" font-weight="bold">Metronome volume</text>
+<text x="950" y="666" fill="#5a5f66" font-size="11" text-anchor="middle">heel -40 dB, toe 0 dB</text>
+<text x="40" y="736" fill="#5a5f66" font-size="11">Both pedals glide (30 dB/s), so the level never jumps. Pre-roll on/off: Ctrl+Alt+C on the keyboard.</text>
+</svg>

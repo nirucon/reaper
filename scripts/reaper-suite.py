@@ -25,21 +25,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import reaperlib as core  # noqa: E402
+import reaperkeys as keys  # noqa: E402
 import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
 SELF_REPO = os.environ.get("REAPER_SUITE_REPO") or "nirucon/reaper"
 SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
-              "scripts/reapertui.py", "scripts/reaperstudio.py",
+              "scripts/reapertui.py", "scripts/reaperstudio.py", "scripts/reaperkeys.py",
+              "scripts/reaperalsa.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
               "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua",
-              "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua")
+              "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua",
+              "scripts/lua/nirux_studiokeys.lua", "scripts/lua/nirux_key_countin.lua",
+              "scripts/lua/nirux_key_monitor.lua", "scripts/lua/nirux_key_newtrack.lua",
+              "scripts/lua/nirux_pedal_master.lua", "scripts/lua/nirux_pedal_metronome.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 
@@ -133,6 +138,7 @@ def action_check(distro: core.Distro, *, json_out: bool = False,
             "license": core.license_installed(prefix),
             "tuning": core.tune_status(VERSION),
             "studio_defaults": studio.status(VERSION),
+            "studio_keys": keys.status(VERSION),
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -1648,6 +1654,11 @@ def action_defaults(*, yes: bool = False, json_out: bool = False) -> int:
             tui.ok(f"Studio defaults {studio.DEFAULTS_VERSION} already in place.")
         else:
             tui.ok(f"Studio defaults {studio.DEFAULTS_VERSION} applied. They take effect when REAPER starts.")
+        # The studio keys come with the defaults (once per keys version).
+        kres = keys.apply_keys(dirs=dirs, running=running)
+        _print_keys_result(kres)
+        if kres.code not in (0, keys.EXIT_REAPER_RUNNING, keys.EXIT_NO_CONFIG):
+            return kres.code
     return res.code
 
 
@@ -1690,6 +1701,202 @@ def action_autocolor_remove() -> int:
             rc = 1
     tui.dim("Track colours already set stay, and so do the studio defaults in reaper.ini.")
     return rc
+
+
+# --------------------------------------------------------------------------
+# Studio keys and the FCB1010 pedal layout
+# --------------------------------------------------------------------------
+
+def _print_keys_result(res) -> None:
+    for line in res.done:
+        tui.ok(line)
+    for line in res.skipped:
+        tui.warn(f"skipped: {line}")
+    for line in res.failed:
+        tui.warn(f"could not: {line}")
+    if res.deferred:
+        tui.info("REAPER is running: the studio keys wait until it is closed "
+                 "(the next 'reaper-suite --keys' or 'nirux extras update' writes them).")
+    if res.backups:
+        tui.dim("Backups: " + ", ".join(sorted(set(res.backups))))
+
+
+def action_keys_status(*, json_out: bool = False) -> int:
+    st = keys.status(VERSION)
+    if json_out:
+        import json
+        print(json.dumps(st, indent=2))
+        return 0
+    tui.header("REAPER studio keys")
+    tui.kv("Keys version", str(st["keys_version"]))
+    tui.kv("REAPER running", "yes (keys wait until it is closed)" if st["reaper_running"] else "no")
+    if not st["dirs"]:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return 0
+    for d in st["dirs"]:
+        print()
+        tui.kv("Configuration", d["path"])
+        tui.kv("Applied", "off (reaper-suite --keys on)" if d["off"]
+               else (f"version {d['applied']}" if d["applied"] else "not yet"))
+        for row in d["keys"]:
+            print(f"      {row['key']:<8} {row['action']:<56} {row['status']}")
+        ped = d["pedal"]
+        if ped["learned"]:
+            tui.kv("FCB1010 pedal", "learned" + (", waits for REAPER to close" if ped["pending"] else ""))
+    return 0
+
+
+def action_keys(cmd: str, *, json_out: bool = False) -> int:
+    cmd = (cmd or "apply").lower()
+    if cmd == "status":
+        return action_keys_status(json_out=json_out)
+    if cmd not in ("apply", "on", "off"):
+        tui.warn("Use --keys apply, --keys on, --keys off or --keys status.")
+        return 2
+    if cmd == "off":
+        res = keys.keys_off()
+    elif cmd == "on":
+        res = keys.keys_on()
+    else:
+        res = keys.apply_keys()
+    if json_out:
+        import json
+        print(json.dumps({"ok": res.code == 0, "code": res.code, "done": res.done, "skipped": res.skipped,
+                          "failed": res.failed, "backups": res.backups, "deferred": res.deferred,
+                          "keys_version": keys.KEYS_VERSION}, indent=2))
+        return res.code
+    if res.code == keys.EXIT_NO_CONFIG:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return res.code
+    if res.code == keys.EXIT_REAPER_RUNNING:
+        tui.warn("REAPER is running: nothing changed. Close REAPER and run this again "
+                 "(REAPER rewrites reaper-kb.ini when it exits).")
+        return res.code
+    _print_keys_result(res)
+    if res.code == 0:
+        if cmd == "off":
+            tui.ok("Studio keys off: only the lines reaper-suite added were removed.")
+        elif not res.done:
+            tui.ok(f"Studio keys {keys.KEYS_VERSION} in place.")
+        else:
+            tui.ok(f"Studio keys {keys.KEYS_VERSION} written. They work when REAPER starts.")
+    return res.code
+
+
+def action_pedal_show(*, json_out: bool = False) -> int:
+    dirs = keys.resource_dirs()
+    if json_out:
+        import json
+        print(json.dumps([dict(keys.pedal_summary(d), path=str(d), control_inputs=keys.control_inputs(d))
+                          for d in dirs], indent=2))
+        return 0
+    tui.header("FCB1010 pedal layout")
+    if not dirs:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return 0
+    for d in dirs:
+        summ = keys.pedal_summary(d)
+        print()
+        tui.kv("Configuration", str(d))
+        if summ["board"]:
+            tui.kv("Board", summ["board"])
+        for bank in sorted(keys.BANKS):
+            print(f"    Bank {bank} \"{keys.BANKS[bank][0]}\"")
+            for row in summ["rows"]:
+                if row["slot"].startswith(f"{bank}:"):
+                    sw = row["slot"].split(":")[1]
+                    print(f"      {sw:>2}  {row['action']:<46} {row['midi'] or '-':<24} {row['status']}")
+        print("    Expression pedals")
+        for row in summ["rows"]:
+            if row["slot"] in keys.PEDALS:
+                print(f"      {row['slot']:>2}  {row['action']:<46} {row['midi'] or '-':<24} {row['status']}")
+        if keys.control_inputs(d) is False:
+            tui.warn("No MIDI input has 'Enable input for control messages' on. In REAPER: Preferences > "
+                     "Audio > MIDI Inputs, right-click the board's input, Enable input for control messages.")
+    return 0
+
+
+def action_pedal(argv: list[str], *, json_out: bool = False, port: str | None = None,
+                 yes: bool = False) -> int:
+    cmd = (argv[0] if argv else "show").lower()
+    rest = argv[1] if len(argv) > 1 else "all"
+    if cmd == "show":
+        return action_pedal_show(json_out=json_out)
+    dirs = keys.resource_dirs()
+    if not dirs:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return keys.EXIT_NO_CONFIG
+    running = keys.reaper_running()
+    if cmd == "reset":
+        if running:
+            tui.warn("REAPER is running: close it first (it rewrites reaper-kb.ini when it exits).")
+            return keys.EXIT_REAPER_RUNNING
+        rc = 0
+        for d in dirs:
+            res = keys.pedal_reset(d)
+            _print_keys_result(res)
+            rc = rc or res.code
+        tui.ok("Pedal mapping removed; lines of yours it had replaced are back.")
+        return rc
+    if cmd == "apply":
+        if running:
+            tui.warn("REAPER is running: the pedal mapping waits until it is closed.")
+            return keys.EXIT_REAPER_RUNNING
+        for d in dirs:
+            _print_keys_result(keys.apply_pedal(d))
+        return 0
+    if cmd != "learn":
+        tui.warn("Use --pedal show, --pedal learn [0|1|exp|all], --pedal reset or --pedal apply.")
+        return 2
+    try:
+        keys.learn_slots(rest)
+    except ValueError as exc:
+        tui.warn(str(exc))
+        return 2
+    import reaperalsa
+    if not reaperalsa.available():
+        tui.warn("No ALSA MIDI sequencer here (libasound or /dev/snd/seq is missing).")
+        return 1
+    port = port or os.environ.get("REAPER_SUITE_PEDAL_PORT") or None
+    try:
+        seq = reaperalsa.Sequencer("reaper-suite pedal learn", receive=True)
+    except reaperalsa.AlsaError as exc:
+        tui.warn(str(exc))
+        return 1
+    with seq:
+        sources = seq.sources(port)
+        if not sources:
+            tui.warn("No MIDI source found" + (f" matching {port!r}" if port else "") +
+                     ". Connect the FCB1010 (through its MIDI interface) and try again.")
+            return 1
+        for s in sources:
+            seq.connect_from(s)
+        tui.header("Learn the FCB1010 layout")
+        tui.dim("Listening to: " + "; ".join(s.label for s in sources))
+        tui.dim("Any firmware and any MIDI channel: each switch may send a Program Change, a CC or a note.")
+        board = sources[0].label if len(sources) == 1 else ""
+        result = keys.learn(rest, seq=seq, dirs=dirs, keyboard=keys.Keyboard(None if not yes else _NoInput()),
+                            out=print, board=board)
+    if not result["learned"]:
+        tui.info("Nothing learned.")
+        return 0
+    tui.ok(f"Learned {len(result['learned'])} of the layout's controls.")
+    if keys.reaper_running():
+        tui.info("REAPER is running: the mapping is saved and written into REAPER when it is closed "
+                 "(reaper-suite --pedal apply, --keys, or the next nirux extras update).")
+        return 0
+    for d in dirs:
+        _print_keys_result(keys.apply_pedal(d))
+    if any(keys.control_inputs(d) is False for d in dirs):
+        tui.warn("Turn on 'Enable input for control messages' for the board's MIDI input in REAPER "
+                 "(Preferences > Audio > MIDI Inputs), or REAPER ignores the board.")
+    tui.dim("reaper-suite --pedal show lists the layout.")
+    return 0
+
+
+class _NoInput:
+    def isatty(self):
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -1755,6 +1962,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="update NIRUX Auto Color where it is installed (quiet)")
     p.add_argument("--autocolor-remove", action="store_true",
                    help="remove NIRUX Auto Color (track colours stay)")
+    p.add_argument("--keys", metavar="CMD", nargs="?", const="apply",
+                   help="studio keys: apply (default), on, off or status (offline; --json)")
+    p.add_argument("--pedal", metavar="CMD", nargs="+",
+                   help="FCB1010 pedal layout: show, learn [0|1|exp|all], reset or apply")
+    p.add_argument("--pedal-port", metavar="NAME",
+                   help="with --pedal learn: only listen to MIDI ports whose name contains NAME")
     p.add_argument("--theme", metavar="NAME", nargs="?", const="noir",
                    help="build and install a theme: noir, noir-default, or auto")
     p.add_argument("--themes", action="store_true",
@@ -1813,6 +2026,10 @@ def main(argv: list[str] | None = None) -> int:
         return action_full_setup(distro)
     if args.tune_status:
         return action_tune_status(json_out=args.json)
+    if args.keys:
+        return action_keys(args.keys, json_out=args.json)
+    if args.pedal:
+        return action_pedal(args.pedal, json_out=args.json, port=args.pedal_port, yes=args.yes)
     if args.defaults_status:
         return action_defaults_status(json_out=args.json)
     if args.defaults:

@@ -248,7 +248,8 @@ class Settings(unittest.TestCase):
         self.assertEqual(ch["autosavedir"], (None, "Backups"))
         self.assertEqual(set(ch), {"loopnewitems", "saveopts", "saveFlags", "altpeaks", "autosaveint",
                                    "autosavedir", "defsavepath", "altpeakspath", "defrecpath",
-                                   "defrenderpath", "projdefrecpath"})
+                                   "defrenderpath", "projdefrecpath", "preroll"})
+        self.assertEqual(ch["preroll"], (None, "2"))                 # version 3: pre-roll on record
 
     def test_values_are_the_owners_even_over_the_users(self):
         # Once per version, the approved value replaces what was there.
@@ -281,9 +282,11 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.changes(REAPER_INI, applied=studio.DEFAULTS_VERSION), {})
 
     def test_version_1_gets_everything_again(self):
-        # 1.2.0's version 1 could break reaper.ini, so every setting is new in 2.
-        self.assertEqual(studio.DEFAULTS_VERSION, 2)
-        self.assertTrue(all(s.since == 2 for s in studio.SETTINGS))
+        # 1.2.0's version 1 could break reaper.ini, so every setting is new in 2
+        # (pre-roll came with version 3).
+        self.assertEqual(studio.DEFAULTS_VERSION, 3)
+        self.assertTrue(all(s.since == 2 for s in studio.SETTINGS if not s.key.startswith("preroll")))
+        self.assertEqual({s.key for s in studio.SETTINGS if s.since == 3}, {"preroll", "prerollmeas"})
         self.assertEqual(self.changes(REAPER_INI, applied=1), self.changes(REAPER_INI))
 
 
@@ -412,7 +415,7 @@ class Regression120(Base):
         for line in ("alsa_indev=hw:CARD=Scarlett,DEV=0", "linux_audio_srate=48000", "midiins_h0=5",
                      "peakcachegenmode=3", "recent01=/home/x/Songs/a/a.RPP", "nag=0123456789ABCDEF"):
             self.assertIn(line, out)
-        self.assertEqual((self.res / "reaper.ini.reaper-suite-defaults-v2.bak").read_text(), NIRUXWORK_INI)
+        self.assertEqual((self.res / "reaper.ini.reaper-suite-defaults-v3.bak").read_text(), NIRUXWORK_INI)
 
     def test_no_main_section_writes_nothing(self):
         text = "[.swell]\nui_scale=1.0\n\n[Recent]\nrecent01=/x.RPP\n"
@@ -665,14 +668,14 @@ class Once(Base):
         self.assertIn("autosaveint=5\n", ini)
         self.assertIn("lastthemefn5=/x/ColorThemes/Niru Noir.ReaperThemeZip\n", ini)
         self.assertIn("recent01=/home/x/song.RPP", ini)
-        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v2.bak").read_text() == REAPER_INI)
+        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v3.bak").read_text() == REAPER_INI)
         self.assertIn("projdefrecpath=Audio\n", ini)
         root = self.home / "Music" / "Reaper-projects"
         self.assertTrue((root / "_Peaks").is_dir())
         self.assertTrue((root / "_Unsaved").is_dir())
         self.assertIn("AutoColorEnable=0", (self.res / studio.SWS_AUTOCOLOR_FILE).read_text())
         state = json.loads((self.state / studio.STATE_FILE).read_text())
-        self.assertEqual(state["dirs"][str(self.res.resolve())]["defaults_version"], 2)
+        self.assertEqual(state["dirs"][str(self.res.resolve())]["defaults_version"], 3)
 
         # The user turns MIDI looping back on and SWS track colouring too:
         # a later run of the same version leaves both alone.
@@ -687,14 +690,14 @@ class Once(Base):
     def test_new_version_applies_only_its_new_keys(self):
         studio.apply_defaults()
         (self.res / "reaper.ini").write_text(self.ini().replace("autosaveint=5", "autosaveint=30"))
-        newer = studio.Setting("vstpath", 3, "test2", kind="value", value="/vst")
-        with patch.object(studio, "DEFAULTS_VERSION", 3), \
+        newer = studio.Setting("vstpath", 4, "test2", kind="value", value="/vst")
+        with patch.object(studio, "DEFAULTS_VERSION", 4), \
                 patch.object(studio, "SETTINGS", studio.SETTINGS + (newer,)):
             res = studio.apply_defaults()
         self.assertEqual(res.code, 0, res.failed)
         self.assertIn("autosaveint=30", self.ini())   # v2 key not re-applied
         self.assertIn("vstpath=/vst", self.ini())
-        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v3.bak").exists())
+        self.assertTrue((self.res / "reaper.ini.reaper-suite-defaults-v4.bak").exists())
 
     def test_version_1_state_gets_version_2(self):
         state_file = self.state / studio.STATE_FILE
@@ -704,7 +707,7 @@ class Once(Base):
         self.assertEqual(res.code, 0, res.failed)
         self.assertIn("loopnewitems=40", self.ini())
         self.assertIn("autosavedir=Backups", self.ini())
-        self.assertEqual(json.loads(state_file.read_text())["dirs"][str(self.res.resolve())]["defaults_version"], 2)
+        self.assertEqual(json.loads(state_file.read_text())["dirs"][str(self.res.resolve())]["defaults_version"], 3)
 
     def test_running_reaper_writes_nothing(self):
         self.running = True
@@ -727,7 +730,7 @@ class Once(Base):
         studio.apply_defaults()
         st = studio.status("x")
         self.assertFalse(st["pending"])
-        self.assertEqual(st["applied"], 2)
+        self.assertEqual(st["applied"], 3)
         self.assertEqual(st["errors"], [])
         self.assertTrue(st["dirs"][0]["autocolor_installed"])
         self.assertTrue(st["dirs"][0]["autocolor_startup"])
