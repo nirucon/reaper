@@ -7,6 +7,7 @@ ALSA sequencer ports made by the test itself (skipped without /dev/snd/seq).
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -261,6 +262,29 @@ class OffAndStatus(Base):
         self.assertEqual(rows["Ctrl+Alt+C"], "set")
         self.assertTrue(rows["R"].startswith("skipped"))
         self.assertFalse(st["pending"])
+
+    def test_status_table_columns_line_up(self):
+        keys.apply_keys()
+        rows = keys.status("test")["dirs"][0]["keys"]
+        lines = keys.key_rows_text(rows)
+        self.assertEqual(len(lines), len(rows))
+        # Every action and every status starts in the same column, the
+        # Ctrl+Alt+C row included (it was pushed out by its long key).
+        acts = {line.index(r["action"], 6 + len(r["key"])) for line, r in zip(lines, rows)}
+        stats = {line.rindex(r["status"]) for line, r in zip(lines, rows)}
+        self.assertEqual(len(acts), 1, lines)
+        self.assertEqual(len(stats), 1, lines)
+        self.assertTrue(all(line.startswith("      ") for line in lines))
+
+    def test_cli_status_text(self):
+        env = dict(os.environ, REAPER_SUITE_STATE=str(self.state))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "reaper-suite.py"), "--keys", "status"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = [x for x in r.stdout.splitlines() if x.startswith("      ")]
+        starts = {re.match(r"      \S+\s+", x).end() for x in rows}
+        self.assertGreater(len(rows), 5, r.stdout)
+        self.assertEqual(len(starts), 1, r.stdout)
 
     def test_cli_status_json(self):
         env = dict(os.environ, REAPER_SUITE_STATE=str(self.state))

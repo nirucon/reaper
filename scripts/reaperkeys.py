@@ -774,6 +774,15 @@ def key_status(rdir: Path, state: dict | None = None) -> dict:
             "keys": rows, "pedal": pedal_summary(rdir, kb)}
 
 
+def key_rows_text(rows: list[dict], indent: int = 6) -> list[str]:
+    """The key table of `--keys status`: columns as wide as their longest
+    entry, so a long combination (Ctrl+Alt+C) does not push its row out."""
+    kw = max((len(r["key"]) for r in rows), default=0)
+    aw = max((len(r["action"]) for r in rows), default=0)
+    return [f"{' ' * indent}{r['key']:<{kw}}  {r['action']:<{aw}}  {r['status']}".rstrip()
+            for r in rows]
+
+
 def status(version: str = "") -> dict:
     state = load_state()
     dirs = [key_status(d, state) for d in resource_dirs()]

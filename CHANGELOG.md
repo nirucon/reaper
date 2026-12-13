@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1
+
+- `reaper-suite --keys status`: the key table's columns are as wide as
+  their longest entry, so the Ctrl+Alt+C row lines up with the others
+  (its long key pushed the action and status columns out).
+
 ## 1.6.0
 
 - New: studio keys, a versioned set of REAPER shortcuts written into

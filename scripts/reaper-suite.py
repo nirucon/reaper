@@ -30,7 +30,7 @@ import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
@@ -1738,8 +1738,8 @@ def action_keys_status(*, json_out: bool = False) -> int:
         tui.kv("Configuration", d["path"])
         tui.kv("Applied", "off (reaper-suite --keys on)" if d["off"]
                else (f"version {d['applied']}" if d["applied"] else "not yet"))
-        for row in d["keys"]:
-            print(f"      {row['key']:<8} {row['action']:<56} {row['status']}")
+        for line in keys.key_rows_text(d["keys"]):
+            print(line)
         ped = d["pedal"]
         if ped["learned"]:
             tui.kv("FCB1010 pedal", "learned" + (", waits for REAPER to close" if ped["pending"] else ""))
