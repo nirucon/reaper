@@ -30,7 +30,7 @@ import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
@@ -38,13 +38,14 @@ SELF_REPO = os.environ.get("REAPER_SUITE_REPO") or "nirucon/reaper"
 SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
               "scripts/reapertui.py", "scripts/reaperstudio.py", "scripts/reaperkeys.py",
-              "scripts/reaperalsa.py",
+              "scripts/reaperalsa.py", "scripts/reapernanok2.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
               "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua",
               "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua",
               "scripts/lua/nirux_studiokeys.lua", "scripts/lua/nirux_key_countin.lua",
               "scripts/lua/nirux_key_monitor.lua", "scripts/lua/nirux_key_newtrack.lua",
-              "scripts/lua/nirux_pedal_master.lua", "scripts/lua/nirux_pedal_metronome.lua")
+              "scripts/lua/nirux_pedal_master.lua", "scripts/lua/nirux_pedal_metronome.lua",
+              "scripts/lua/nirux_nanok2.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 
@@ -1743,6 +1744,10 @@ def action_keys_status(*, json_out: bool = False) -> int:
         ped = d["pedal"]
         if ped["learned"]:
             tui.kv("FCB1010 pedal", "learned" + (", waits for REAPER to close" if ped["pending"] else ""))
+        nk = d["nanok2"]
+        tui.kv("nanoKONTROL2", "off (reaper-suite --nanok2 apply)" if nk["off"] else
+               f"{nk['bindings_set']} of {nk['bindings_total']} controls set, MIDI input: {nk['input']}"
+               " (reaper-suite --nanok2 status)")
     return 0
 
 
@@ -1780,6 +1785,83 @@ def action_keys(cmd: str, *, json_out: bool = False) -> int:
             tui.ok(f"Studio keys {keys.KEYS_VERSION} in place.")
         else:
             tui.ok(f"Studio keys {keys.KEYS_VERSION} written. They work when REAPER starts.")
+    return res.code
+
+
+def action_nanok2_status(*, json_out: bool = False) -> int:
+    import reapernanok2 as nk
+    st = nk.status(VERSION)
+    if json_out:
+        import json
+        print(json.dumps(st, indent=2))
+        return 0
+    tui.header("KORG nanoKONTROL2 in REAPER (NIRUNANOK2)")
+    tui.kv("MIDI input", f"\"{st['device']}\", channel {st['channel']}")
+    tui.kv("REAPER running", "yes (changes wait until it is closed)" if st["reaper_running"] else "no")
+    tui.kv("Feedback file", (st["state_file"] or "no XDG_RUNTIME_DIR") +
+           ("" if st["state_file_present"] else " (not there: service or REAPER not running)"))
+    if not st["dirs"]:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return 0
+    for d in st["dirs"]:
+        print()
+        tui.kv("Configuration", d["path"])
+        if d["off"]:
+            tui.kv("Layout", "off (reaper-suite --nanok2 apply turns it on)")
+            continue
+        tui.kv("Layout", f"{d['bindings_set']} of {d['bindings_total']} controls set"
+               + ("" if d["applied"] else " (not applied yet)"))
+        cw = max(len(r["control"]) for r in d["bindings"])
+        aw = max(len(r["action"]) for r in d["bindings"])
+        for r in d["bindings"]:
+            if r["status"] != "set":
+                print(f"      {r['control']:<{cw}}  {r['action']:<{aw}}  {r['status']}")
+        tui.kv("Feedback script", "installed, starts with REAPER" if d["scripts"] and d["startup"] else "missing")
+        inp = d["input"]
+        tui.kv("MIDI input", f"{inp['status']}" + (f": {inp['device']} (#{inp['index']})" if inp["device"] else ""))
+        if inp["status"] != "enabled":
+            tui.dim("      " + inp["hint"])
+    return 0
+
+
+def action_nanok2(cmd: str, *, json_out: bool = False) -> int:
+    import reapernanok2 as nk
+    cmd = (cmd or "status").lower()
+    if cmd == "status":
+        return action_nanok2_status(json_out=json_out)
+    if cmd not in ("apply", "off"):
+        tui.warn("Use --nanok2 status, --nanok2 apply or --nanok2 off.")
+        return 2
+    res = nk.run(cmd)
+    if json_out:
+        import json
+        print(json.dumps({"ok": res.code == 0, "code": res.code, "done": res.done, "skipped": res.skipped,
+                          "failed": res.failed, "backups": res.backups, "deferred": res.deferred,
+                          "layout_version": nk.NANOK2_VERSION}, indent=2))
+        return res.code
+    if res.code == keys.EXIT_NO_CONFIG:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return res.code
+    if res.code == keys.EXIT_REAPER_RUNNING:
+        tui.warn("REAPER is running: nothing changed. Close REAPER and run this again "
+                 "(REAPER rewrites reaper-kb.ini and reaper.ini when it exits).")
+        return res.code
+    for line in res.done:
+        tui.ok(line)
+    for line in res.skipped:
+        tui.warn(f"skipped: {line}")
+    for line in res.failed:
+        tui.warn(f"could not: {line}")
+    if res.backups:
+        tui.dim("Backups: " + ", ".join(sorted(set(res.backups))))
+    if res.code == 0:
+        if cmd == "off":
+            tui.ok("nanoKONTROL2 off: its shortcuts, scripts, start block and MIDI input bits are gone.")
+        else:
+            tui.ok("nanoKONTROL2 layout in place. It works when REAPER starts.")
+            for d in nk.status(VERSION)["dirs"]:
+                if d["input"]["status"] != "enabled":
+                    tui.info(f"{d['path']}: MIDI input {d['input']['hint']}")
     return res.code
 
 
@@ -1964,6 +2046,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="remove NIRUX Auto Color (track colours stay)")
     p.add_argument("--keys", metavar="CMD", nargs="?", const="apply",
                    help="studio keys: apply (default), on, off or status (offline; --json)")
+    p.add_argument("--nanok2", metavar="CMD", nargs="?", const="status",
+                   help="KORG nanoKONTROL2 layout: status (default; --json), apply or off")
     p.add_argument("--pedal", metavar="CMD", nargs="+",
                    help="FCB1010 pedal layout: show, learn [0|1|exp|all], reset or apply")
     p.add_argument("--pedal-port", metavar="NAME",
@@ -2028,6 +2112,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_tune_status(json_out=args.json)
     if args.keys:
         return action_keys(args.keys, json_out=args.json)
+    if args.nanok2:
+        return action_nanok2(args.nanok2, json_out=args.json)
     if args.pedal:
         return action_pedal(args.pedal, json_out=args.json, port=args.pedal_port, yes=args.yes)
     if args.defaults_status:

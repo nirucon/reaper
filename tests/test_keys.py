@@ -180,8 +180,9 @@ class Merge(Base):
 
     def test_backup_before_write(self):
         res = keys.apply_keys()
-        self.assertEqual(len(res.backups), 1)
-        b = Path(res.backups[0])
+        # One for the studio keys, one for the nanoKONTROL2 layout after them.
+        self.assertEqual(len(res.backups), 2)
+        b = Path(sorted(res.backups)[0])
         self.assertEqual(b.parent, self.res)
         self.assertRegex(b.name, r"^reaper-kb\.ini\.reaper-suite-keys-\d{8}-\d{6}\.bak$")
         self.assertEqual(b.read_text(), OWNER_KB)
@@ -306,14 +307,15 @@ class Versions(Base):
         self.assertEqual(keys.apply_keys().done, [])
         self.assertNotIn("KEY 5 67 _NIRUX_TOGGLE_COUNTIN 0", self.keylines())
         # Version 2 adds one key: only that one is written.
-        newer = keys.Key("Shift+M", 5, 77, "marker", since=2)
-        with patch.object(keys, "KEYS_VERSION", 2), patch.object(keys, "KEYS", keys.KEYS + (newer,)):
+        newer = keys.Key("Shift+M", 5, 77, "marker", since=keys.KEYS_VERSION + 1)
+        with patch.object(keys, "KEYS_VERSION", keys.KEYS_VERSION + 1), \
+                patch.object(keys, "KEYS", keys.KEYS + (newer,)):
             res = keys.apply_keys()
         self.assertEqual(res.code, 0)
         self.assertIn("KEY 5 77 40157 0", self.keylines())
         self.assertNotIn("KEY 5 67 _NIRUX_TOGGLE_COUNTIN 0", self.keylines())
         state = json.loads((self.state / keys.STATE_FILE).read_text())
-        self.assertEqual(state["dirs"][str(self.res)]["keys_version"], 2)
+        self.assertEqual(state["dirs"][str(self.res)]["keys_version"], keys.KEYS_VERSION + 1)
 
 
 class BothDirs(Base):

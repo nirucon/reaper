@@ -35,8 +35,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import reaperlib as core
+from reaperstudio import IniError
 
-KEYS_VERSION = 1
+KEYS_VERSION = 2   # 2: the KORG nanoKONTROL2 layout (reapernanok2.py)
 STATE_FILE = "studio-keys.json"
 PEDAL_FILE = "reaper-suite-pedal.json"
 KB_NAME = "reaper-kb.ini"
@@ -528,6 +529,16 @@ def resource_dirs() -> list[Path]:
     return reaperstudio.resource_dirs()
 
 
+def _nk():
+    """The nanoKONTROL2 module; None after a half-done self-update from a
+    version that did not have it yet (the next update brings it)."""
+    try:
+        import reapernanok2
+    except ImportError:
+        return None
+    return reapernanok2
+
+
 def _state_path() -> Path:
     return core.STATE_DIR / STATE_FILE
 
@@ -615,7 +626,9 @@ def refresh_scripts(rdir: Path) -> list[str]:
     """Bring the installed studio-key scripts up to date (only those there)."""
     dest = rdir / "Scripts" / SCRIPTS_SUBDIR
     have = {n for n in KEY_SCRIPT_FILES if (dest / n).is_file()}
-    return install_scripts(rdir, have - {"nirux_studiokeys.lua"}) if have else []
+    done = install_scripts(rdir, have - {"nirux_studiokeys.lua"}) if have else []
+    nk = _nk()
+    return done + (nk.refresh_files(rdir) if nk else [])
 
 
 def key_bindings(since_after: int = 0) -> list[Binding]:
@@ -667,7 +680,8 @@ def apply_keys(*, dirs: list[Path] | None = None, running: bool | None = None,
     if running:
         for rdir in dirs:
             st = state.get("dirs", {}).get(str(rdir), {})
-            if (not st.get("off") and (st.get("keys_version") or 0) < KEYS_VERSION) or pedal_pending(rdir):
+            if ((not st.get("off") and (st.get("keys_version") or 0) < KEYS_VERSION) or pedal_pending(rdir)
+                    or (_nk() is not None and _nk().due(rdir, st))):
                 res.deferred.append(str(rdir))
         res.code = EXIT_REAPER_RUNNING
         return res
@@ -694,7 +708,17 @@ def apply_keys(*, dirs: list[Path] | None = None, running: bool | None = None,
             res.done += pedal_res.done
             res.skipped += pedal_res.skipped
             res.backups += pedal_res.backups
-        except (OSError, KbError) as exc:
+            # The nanoKONTROL2 (keys version 2): its layout once, its scripts
+            # kept current, and its MIDI input enabled once REAPER has seen it.
+            nk = _nk()
+            if nk is not None:
+                nk_res = nk.apply(rdir, st, force=force)
+                res.done += nk_res.done
+                res.skipped += nk_res.skipped
+                res.backups += nk_res.backups
+            state.setdefault("format", 1)
+            save_state(state)
+        except (OSError, KbError, IniError) as exc:
             res.failed.append(f"{rdir}: {exc}")
     if res.failed:
         res.code = 1
@@ -730,11 +754,16 @@ def keys_off(*, dirs: list[Path] | None = None, running: bool | None = None) -> 
                     write_atomic(kb_path, new)
                 res.done += [f"{rdir}: removed {x}" for x in removed]
                 st["added"] = [x for x in added if norm(x) not in set(removed)]
+            nk = _nk()
+            if nk is not None:
+                nk_res = nk.off(rdir, st, by="keys")
+                res.done += nk_res.done
+                res.backups += nk_res.backups
             st["off"] = True
             st["keys_version"] = None
             state.setdefault("format", 1)
             save_state(state)
-        except OSError as exc:
+        except (OSError, IniError) as exc:
             res.failed.append(f"{rdir}: {exc}")
     if res.failed:
         res.code = 1
@@ -746,6 +775,9 @@ def keys_on(**kw) -> Result:
     for d in state.get("dirs", {}).values():
         if isinstance(d, dict):
             d["off"] = False
+            nk_st = d.get("nanok2")
+            if isinstance(nk_st, dict) and nk_st.get("off_by") == "keys":
+                nk_st["off"] = False   # back with the keys; an own --nanok2 off stays
     if state:
         save_state(state)
     return apply_keys(force=True, **kw)
@@ -771,7 +803,18 @@ def key_status(rdir: Path, state: dict | None = None) -> dict:
                      "status": status, "overrides": k.overrides})
     return {"path": str(rdir), "applied": st.get("keys_version"), "off": bool(st.get("off")),
             "due": not st.get("off") and (st.get("keys_version") or 0) < KEYS_VERSION,
-            "keys": rows, "pedal": pedal_summary(rdir, kb)}
+            "keys": rows, "pedal": pedal_summary(rdir, kb), "nanok2": _nk_summary(rdir, st)}
+
+
+def _nk_summary(rdir: Path, st: dict) -> dict:
+    nk = _nk()
+    if nk is None:
+        return {"off": False, "applied": None, "due": False, "bindings_set": 0, "bindings_total": 0,
+                "scripts": False, "startup": False, "input": "unavailable",
+                "input_hint": "reaper-suite is half updated: run reaper-suite --self-update again"}
+    d = nk.dir_status(rdir, st)
+    return {k: d[k] for k in ("off", "applied", "due", "bindings_set", "bindings_total", "scripts", "startup")} | {
+        "input": d["input"]["status"], "input_hint": d["input"]["hint"]}
 
 
 def key_rows_text(rows: list[dict], indent: int = 6) -> list[str]:
@@ -788,7 +831,7 @@ def status(version: str = "") -> dict:
     dirs = [key_status(d, state) for d in resource_dirs()]
     return {"format": 1, "version": version, "keys_version": KEYS_VERSION,
             "reaper_running": reaper_running(), "dirs": dirs,
-            "pending": any(d["due"] or d["pedal"]["pending"] for d in dirs),
+            "pending": any(d["due"] or d["pedal"]["pending"] or d["nanok2"]["due"] for d in dirs),
             "keys_command": ["reaper-suite", "--keys", "apply", "--yes"],
             "exit_codes": {"ok": 0, "failed": 1, "reaper_running": EXIT_REAPER_RUNNING,
                            "no_config": EXIT_NO_CONFIG}}

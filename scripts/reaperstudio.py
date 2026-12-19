@@ -590,16 +590,18 @@ def default_rules_text() -> str:
     return RULES_HEADER + (m.group(1) if m else "")
 
 
-def ensure_startup_block(text: str) -> str:
-    """Our block in __startup.lua, exactly once, the rest untouched."""
-    begin, end = text.find(STARTUP_BEGIN), text.find(STARTUP_END)
+def ensure_block(text: str, begin_mark: str, end_mark: str, block: str) -> str:
+    """A marked block in a Lua file (__startup.lua), exactly once, the rest
+    untouched: replaced where it is, else added at the end (before a final
+    top-level `return`)."""
+    begin, end = text.find(begin_mark), text.find(end_mark)
     if begin != -1 and end != -1 and end > begin:
-        stop = end + len(STARTUP_END)
+        stop = end + len(end_mark)
         if text[stop:stop + 1] == "\n":
             stop += 1
-        return text[:begin] + STARTUP_BLOCK + text[stop:]
+        return text[:begin] + block + text[stop:]
     if not text:
-        return STARTUP_BLOCK
+        return block
     # Code after a top-level `return` would not run (or even parse), so the
     # block goes before a final top-level return.
     lines = text.splitlines(keepends=True)
@@ -608,17 +610,17 @@ def ensure_startup_block(text: str) -> str:
         if not stripped or stripped.startswith("--"):
             continue
         if re.match(r"^return\b", lines[i]):
-            return "".join(lines[:i]) + STARTUP_BLOCK + "\n" + "".join(lines[i:])
+            return "".join(lines[:i]) + block + "\n" + "".join(lines[i:])
         break
     sep = "" if text.endswith("\n") else "\n"
-    return text + sep + "\n" + STARTUP_BLOCK
+    return text + sep + "\n" + block
 
 
-def remove_startup_block(text: str) -> str:
-    begin, end = text.find(STARTUP_BEGIN), text.find(STARTUP_END)
+def remove_block(text: str, begin_mark: str, end_mark: str) -> str:
+    begin, end = text.find(begin_mark), text.find(end_mark)
     if begin == -1 or end == -1 or end < begin:
         return text
-    stop = end + len(STARTUP_END)
+    stop = end + len(end_mark)
     if text[stop:stop + 1] == "\n":
         stop += 1
     head = text[:begin]
@@ -626,6 +628,15 @@ def remove_startup_block(text: str) -> str:
     if head.endswith("\n\n"):
         head = head[:-1]
     return head + text[stop:]
+
+
+def ensure_startup_block(text: str) -> str:
+    """Our block in __startup.lua, exactly once, the rest untouched."""
+    return ensure_block(text, STARTUP_BEGIN, STARTUP_END, STARTUP_BLOCK)
+
+
+def remove_startup_block(text: str) -> str:
+    return remove_block(text, STARTUP_BEGIN, STARTUP_END)
 
 
 def autocolor_installed(rdir: Path) -> bool:

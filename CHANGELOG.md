@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.7.0
+
+- New: KORG nanoKONTROL2 support for NIRUX (NIRUNANOK2), the REAPER side
+  of the `nirunanok2d` service, which forwards the box on MIDI channel 16
+  through the ALSA sequencer client "NIRUX nanoKONTROL2" while REAPER has
+  the focus. Part of the studio keys (keys version 2), so `--keys`,
+  `--defaults` and NIRUX's `nirux extras update` write it once per version
+  with REAPER closed, merged, never clobbered, with backups.
+- The layout as REAPER's own MIDI shortcuts: faders and knobs on track 1 to 8
+  volume and pan, S/M/R on solo, mute and record arm of track 1 to 8, PLAY,
+  STOP, REW/FF (about 3 seconds), REC, CYCLE (repeat), TRACK < >, MARKER SET
+  and MARKER < >. Each button runs a one-line script in relative mode, so
+  the CC 0 that follows every press does nothing.
+- The feedback for the lights: `nirux_nanok2.lua`, started from its own block
+  in `Scripts/__startup.lua`, writes `$XDG_RUNTIME_DIR/nirunanok2/reaper-state`
+  (transport and track 1 to 8 volume, pan, solo, mute, arm, as the CC values
+  the controls would send) only when something changed, atomically, and only
+  while the service's directory exists.
+- The MIDI input: once REAPER has seen "Midi-Bridge:NIRUX nanoKONTROL2
+  (capture)" in its device cache, "Enable input" and "Enable input for
+  control messages" are turned on for that input only (`midiins` and
+  `midiins_cs` in `reaper.ini`, bit N, or N - 2 from input 64 up), with a
+  backup; `off` clears exactly those bits.
+- `reaper-suite --nanok2 [status|apply|off]`, `status --json` for programs;
+  `--keys status` shows a nanoKONTROL2 line and `--keys status --json` a
+  `nanok2` summary per configuration.
+- Every command ID, the volume and pan curves and the `midiins` bit layout
+  were checked in REAPER 7.82, end to end on PipeWire's JACK with a test
+  client sending the service's messages (see the README).
+- `install.sh` and `--self-update` install the new module and script; a
+  self-update from 1.6.x that has not fetched them yet skips the
+  nanoKONTROL2 step instead of failing.
+
 ## 1.6.1
 
 - `reaper-suite --keys status`: the key table's columns are as wide as

@@ -99,6 +99,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --pedal learn [0\|1\|exp]` | Learn the FCB1010 layout from the board, switch by switch |
 | `reaper-suite --pedal show` | The learned FCB1010 layout and its state in REAPER |
 | `reaper-suite --pedal reset` | Remove the learned pedal bindings (yours come back) |
+| `reaper-suite --nanok2` | The KORG nanoKONTROL2 layout and MIDI input, offline (`--json` for programs) |
+| `reaper-suite --nanok2 apply` / `off` | Write the nanoKONTROL2 layout now / remove exactly what it added |
 | `reaper-suite --autocolor` | Install or update NIRUX Auto Color only |
 | `reaper-suite --autocolor-remove` | Remove NIRUX Auto Color (the colours on your tracks stay) |
 | `reaper-suite --setup` | Full guided setup: everything above, step by step |
@@ -667,6 +669,8 @@ off; both can be on at once.
   next to the file. The lines that were added are recorded in
   `~/.local/state/reaper-suite/studio-keys.json`, so `--keys off` removes
   those and nothing else (a custom action a learned pedal still uses stays).
+- Keys version 2 adds the KORG nanoKONTROL2 layout (see below); the
+  keyboard keys are the same as in version 1.
 - Both `~/.config/REAPER` and the portable `~/.local/opt/reaper` get them
   when both have a `reaper.ini`.
 
@@ -781,6 +785,162 @@ and another for B, for example CC 27 for A and CC 28 for B (both undefined in
 the MIDI standard, so no synth reacts to them), range 0 to 127. Then run
 `reaper-suite --pedal learn`: it records whatever the board actually sends.
 Other firmware (for example UnO2) works the same way through the learn flow.
+
+## KORG nanoKONTROL2 (NIRUNANOK2)
+
+```sh
+reaper-suite --nanok2               # status: the layout, the feedback script, the MIDI input
+reaper-suite --nanok2 status --json # the same for programs (NIRUX's settings app)
+reaper-suite --nanok2 apply         # write it all now (REAPER closed); turns it on after off
+reaper-suite --nanok2 off           # remove exactly what it added, MIDI input bits included
+```
+
+On NIRUX the service `nirunanok2d` owns the nanoKONTROL2. While REAPER has
+the focus it forwards the box through an ALSA sequencer client named
+**NIRUX nanoKONTROL2**: everything on MIDI channel 16, the factory CC
+numbers whatever the box itself is set to send, every button press as CC
+127 followed at once by CC 0. REAPER on JACK (PipeWire's JACK) sees that
+client as the MIDI input **Midi-Bridge:NIRUX nanoKONTROL2 (capture)**.
+
+reaper-suite sets REAPER up for it as part of the studio keys (keys version
+2), so every REAPER that NIRUX keeps up to date gets it, and gets it again
+after reaper-suite updates. Like the keys it is written only while REAPER is
+closed, merged and never clobbered, with backups; `--keys off` takes it out
+together with the keys and `--keys on` brings it back.
+
+### The layout
+
+| Control | CC (channel 16) | What it does | REAPER |
+| --- | --- | --- | --- |
+| Fader 1 to 8 | 0 to 7 | Volume of track 1 to 8 | 20, 28 ... 76 "Track: Set volume for track 0N (MIDI CC/OSC only)" |
+| Knob 1 to 8 | 16 to 23 | Pan of track 1 to 8 (64 is centre) | 21, 29 ... 77 "Track: Set pan for track 0N (MIDI CC/OSC only)" |
+| S 1 to 8 | 32 to 39 | Solo track 1 to 8 on/off | as 23, 31 ... 79 "Track: Toggle solo for track 0N" |
+| M 1 to 8 | 48 to 55 | Mute track 1 to 8 on/off | as 22, 30 ... 78 "Track: Toggle mute for track 0N" |
+| R 1 to 8 | 64 to 71 | Record arm track 1 to 8 on/off | as 25, 33 ... 81 "Track: Toggle record arm for track 0N" |
+| PLAY | 41 | Play | 1007 Transport: Play |
+| STOP | 42 | Stop | 1016 Transport: Stop |
+| REW | 43 | Back about 3 seconds | 40084 Transport: Rewind a little bit |
+| FF | 44 | Forward about 3 seconds | 40085 Transport: Fast forward a little bit |
+| REC | 45 | Record | 1013 Transport: Record |
+| CYCLE | 46 | Repeat (loop) on/off | 1068 Transport: Toggle repeat |
+| TRACK < / > | 58 / 59 | Select the previous / next track | 40286 / 40285 Track: Go to previous / next track |
+| MARKER SET | 60 | Marker at the play position (the edit cursor when stopped) | 40157 Markers: Insert marker at current position |
+| MARKER < / > | 61 / 62 | Go to the previous / next marker | 40172 / 40173 Markers: Go to previous marker/project start, next marker/project end |
+
+**REW and FF** step about three seconds from the play position while REAPER
+plays and from the edit cursor while it is stopped, like the transport
+buttons of a tape machine. The measure actions ("Move edit cursor to start
+of current/previous measure") were tried and left out: while REAPER plays
+they jump from the edit cursor, not from where you hear the song, so REW
+went back to the start of the song instead of one bar.
+
+**CYCLE** is REAPER's repeat. With a time selection (or loop points) and
+repeat on, playback loops there, and recording loops too: each pass becomes
+a new take of the item (REAPER's default "new takes" record mode), so you
+can play a part several times and pick the best take afterwards (Take:
+previous/next, or the FCB1010 Tracks bank). With repeat off, recording runs
+on past the loop end. **STOP** after recording asks what to do with the new
+files as REAPER is set up to (Alt+E in the studio keys stops and saves
+without asking).
+
+**How the buttons run.** REAPER runs a native action for every MIDI message
+of a binding, the release (CC 0) included, in every CC mode, so CC 127 + CC
+0 would run a toggle twice. A ReaScript bound in relative mode (the `KEY`
+key is the CC number + 256) is not run for the value 0, and REAPER runs one
+script at most once per moment, so each button has its own one-line script
+(`Scripts/NIRUX/NIRUX - nanoKONTROL2 S1 - Solo track 1.lua` and so on) that
+calls `nirux_nanok2.lua`. Transport, track and marker buttons run the REAPER
+action in the table. "Toggle solo/mute/record arm for track 0N" do nothing
+when run from a script, so S, M and R toggle through REAPER's control surface
+calls (`CSurf_OnSoloChange` and its siblings), the same calls a mixer
+surface makes, with REAPER's own undo points and solo mode. Faders and knobs
+are bound straight to REAPER's actions (absolute mode, every value counts).
+
+### Lights: the feedback file
+
+REAPER cannot be given a MIDI output for the lights without device numbers,
+so a small loop started with REAPER (its own block in
+`Scripts/__startup.lua`) writes the state into a file the service reads:
+
+```
+$XDG_RUNTIME_DIR/nirunanok2/reaper-state
+v1
+transport PLAY REC REPEAT
+track N VOL PAN SOLO MUTE ARM
+```
+
+One `track` line for each of tracks 1 to 8 that exists. PLAY, REC, REPEAT,
+SOLO, MUTE and ARM are 0 or 1 (paused counts as not playing). VOL and PAN
+are the CC values the fader and knob would need for the track's current
+volume and pan. The loop builds that short text on each pass and writes the
+file only when it changed, atomically (`reaper-state.tmp`, then a rename),
+and only when the directory `$XDG_RUNTIME_DIR/nirunanok2` exists. The
+service makes that directory; the script never does, so without the service
+nothing is written (it looks again every two seconds).
+
+The curves, measured in REAPER 7.82 by sending every value 0 to 127:
+
+- **Volume**: CC value v puts the volume slider at v/127 of its travel, that
+  is `DB2SLIDER(dB) = v * 1000 / 127` exactly (0 is silence, 91 is +0.01
+  dB, 127 is +12 dB). So VOL = `round(DB2SLIDER(dB) * 127 / 1000)`, using
+  REAPER's own DB2SLIDER.
+- **Pan**: CC value v gives pan `2v/127 - 1` (-1 is hard left), and values
+  59 to 68 snap to centre. So PAN = 64 for centre, otherwise
+  `round((pan + 1) * 63.5)`.
+
+### The MIDI input
+
+REAPER runs MIDI shortcuts only from inputs that have "Enable input for
+control messages" on. Once REAPER has seen the NIRUX nanoKONTROL2 input
+(it lists it in its MIDI device cache when it exits), the next
+`reaper-suite --keys` or `nirux extras update` with REAPER closed turns on
+"Enable input" and "Enable input for control messages" for that input, and
+nothing else, with a backup of `reaper.ini` first. Until then `--nanok2
+status` says: **not seen yet: start REAPER once with the service running,
+then the next nirux update enables it.** By hand: Preferences > Audio > MIDI
+Inputs, right-click "NIRUX nanoKONTROL2", Enable input, and Enable input for
+control messages. If you turn the input off in REAPER afterwards, it stays
+off (`--nanok2 apply` turns it on again); `--nanok2 off` clears exactly the
+bits reaper-suite set.
+
+How REAPER keeps this, checked in REAPER 7.82 on JACK by placing a test
+client at chosen places in the device cache and watching which bits make
+REAPER open it and run actions from it:
+
+- The device list is `[mididevcache]` in `reaper-midihw-linux.ini` on JACK
+  (`linux_audio_mode=0`) and in `reaper-midihw-alsa.ini` on ALSA; `inN=`
+  are the inputs. Places 62 and 63 are never devices (62 is the Virtual MIDI
+  Keyboard); new devices go to the first free place, from 64 up once the
+  first 62 have been used.
+- `reaper.ini` keeps one bit per input in four 32-bit words, `midiins`,
+  `midiins_h`, `midiins_x`, `midiins_x_h` (bits 0-31, 32-63, 64-95,
+  96-127, written as signed numbers). The bit of input N is N for N below
+  62 and N - 2 from 64 up, so input 64 is `midiins_h` bit 30 and input 66
+  `midiins_x` bit 0. `midiins` is "Enable input", `midiins_cs` the same
+  layout for "Enable input for control messages" (on its own it makes a
+  control-only input).
+- REAPER reads `midiins_h` only when `midiins` itself is in the file, so a
+  missing base key is added as 0 next to a bit reaper-suite sets.
+
+**On REAPER's side only JACK works.** REAPER lists only *physical* JACK MIDI
+ports as MIDI devices, and PipeWire marks an ALSA sequencer port physical
+only when its port type says hardware (`SND_SEQ_PORT_TYPE_HARDWARE` or
+`SND_SEQ_PORT_TYPE_PORT`), which the service sets. On ALSA, REAPER opens the
+raw MIDI devices (`hw:...`) and does not see sequencer clients; `--nanok2
+status` then says the input needs REAPER on JACK.
+
+How it was checked, end to end: REAPER 7.82 ran from a copy with a
+temporary resource folder and a fake home in a private X display, on
+PipeWire's JACK with audio auto-connect off, next to a test client named
+"NIRUX nanoKONTROL2" that sent the contract's messages (every press CC 127
+then CC 0 at once). reaper-suite wrote the layout and turned the input on;
+REAPER then showed the input as "Midi-Bridge:NIRUX nanoKONTROL2 (capture)"
+and every control did its job once per press (fader 100 gave +3.2 dB, knob
+0 hard left, S1 solo, M2 mute, R3 arm, CYCLE repeat, TRACK > and <, PLAY,
+MARKER SET at 3.4 s while playing, REW 5.4 s to 2.4 s, FF 4.2 s to 7.2 s,
+STOP, MARKER < and >, REC recording), and the feedback file followed every
+change. `--nanok2 off` restored `reaper.ini` and `reaper-kb.ini` to their
+state before.
 
 ## Backup and restore
 

@@ -25,7 +25,7 @@ fi
 
 mkdir -p "${BIN_DIR}" "${SHARE_DIR}" "${APPLICATIONS}"
 
-for m in reaperlib reaperprofiles reapertui reaperstudio reaperkeys reaperalsa; do
+for m in reaperlib reaperprofiles reapertui reaperstudio reaperkeys reaperalsa reapernanok2; do
   install -m 0644 "${SOURCE_DIR}/scripts/${m}.py" "${SHARE_DIR}/${m}.py"
 done
 install -m 0755 "${SOURCE_DIR}/scripts/reaper-suite.py" "${SHARE_DIR}/reaper-suite.py"
