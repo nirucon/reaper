@@ -1,6 +1,6 @@
 """Runs the Lua unit tests of the NIRUX scripts (autocolor_spec.lua,
 status_spec.lua, send_to_masterlab_spec.lua,
-studiokeys_spec.lua, nanok2_spec.lua).
+studiokeys_spec.lua, nanok2_spec.lua, vault_spec.lua).
 
 The script itself runs inside REAPER (Lua 5.4); the tests use whatever Lua
 is at hand: lua5.4, lua, luajit, or Neovim's built-in LuaJIT (nvim -l). They
@@ -71,6 +71,16 @@ class AutoColorLua(unittest.TestCase):
         if not cmd:
             self.skipTest("no Lua interpreter (lua, luajit or nvim)")
         res = subprocess.run(cmd + [str(ROOT / "tests" / "nanok2_spec.lua"), str(ROOT)],
+                             capture_output=True, text=True, timeout=60, cwd=ROOT)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("ok ", out)
+
+    def test_vault_spec(self):
+        cmd = lua_command()
+        if not cmd:
+            self.skipTest("no Lua interpreter (lua, luajit or nvim)")
+        res = subprocess.run(cmd + [str(ROOT / "tests" / "vault_spec.lua"), str(ROOT)],
                              capture_output=True, text=True, timeout=60, cwd=ROOT)
         out = res.stdout + res.stderr
         self.assertEqual(res.returncode, 0, out)

@@ -30,7 +30,7 @@ import reaperprofiles as profiles  # noqa: E402
 import reaperstudio as studio  # noqa: E402
 import reapertui as tui  # noqa: E402
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 # Where the tool checks for its own updates. Point this at your fork so
 # self-update only ever fetches code you control.
@@ -38,14 +38,14 @@ SELF_REPO = os.environ.get("REAPER_SUITE_REPO") or "nirucon/reaper"
 SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
               "scripts/reapertui.py", "scripts/reaperstudio.py", "scripts/reaperkeys.py",
-              "scripts/reaperalsa.py", "scripts/reapernanok2.py",
+              "scripts/reaperalsa.py", "scripts/reapernanok2.py", "scripts/reapervault.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
               "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua",
               "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua",
               "scripts/lua/nirux_studiokeys.lua", "scripts/lua/nirux_key_countin.lua",
               "scripts/lua/nirux_key_monitor.lua", "scripts/lua/nirux_key_newtrack.lua",
               "scripts/lua/nirux_pedal_master.lua", "scripts/lua/nirux_pedal_metronome.lua",
-              "scripts/lua/nirux_nanok2.lua")
+              "scripts/lua/nirux_nanok2.lua", "scripts/lua/nirux_vault.lua")
 
 TOOLS = ("reaper", "sws", "reapack")
 
@@ -1865,6 +1865,54 @@ def action_nanok2(cmd: str, *, json_out: bool = False) -> int:
     return res.code
 
 
+def action_vault(cmd: str, *, json_out: bool = False) -> int:
+    import json
+    import reapervault as vault
+    cmd = (cmd or "status").lower()
+    if cmd == "status":
+        st = vault.status(VERSION)
+        if json_out:
+            print(json.dumps(st, indent=2))
+            return 0
+        tui.header("NIRUVAULT in REAPER")
+        tui.kv("niruvault", st["niruvault"] or "not installed (the script does nothing without it)")
+        if not st["dirs"]:
+            tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+            return 0
+        for d in st["dirs"]:
+            print()
+            tui.kv("Configuration", d["path"])
+            if d["off"]:
+                tui.kv("Script", "off (reaper-suite --vault apply turns it on)")
+            elif d["on"]:
+                tui.kv("Script", "installed, starts with REAPER" + ("" if d["current"] else " (an update is due)"))
+            else:
+                tui.kv("Script", "not installed (reaper-suite --vault apply)")
+        return 0
+    if cmd not in ("apply", "off", "auto", "remove"):
+        tui.warn("Use --vault status, --vault apply or --vault off.")
+        return 2
+    res = vault.run(cmd)
+    if json_out:
+        print(json.dumps({"ok": res.code == 0, "code": res.code, "done": res.done, "skipped": res.skipped,
+                          "failed": res.failed, "vault_version": vault.VAULT_VERSION}, indent=2))
+        return res.code
+    if res.code == keys.EXIT_NO_CONFIG:
+        tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        return res.code
+    for line in res.done:
+        tui.ok(line)
+    for line in res.skipped:
+        tui.dim(f"skipped: {line}")
+    for line in res.failed:
+        tui.warn(f"could not: {line}")
+    if res.code == 0 and cmd == "off":
+        tui.ok("NIRUVAULT off: the script and its start block are gone (from REAPER's next start).")
+    elif res.code == 0 and cmd == "apply":
+        tui.ok("NIRUVAULT script in place. It works from REAPER's next start.")
+    return res.code
+
+
 def action_pedal_show(*, json_out: bool = False) -> int:
     dirs = keys.resource_dirs()
     if json_out:
@@ -2048,6 +2096,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="studio keys: apply (default), on, off or status (offline; --json)")
     p.add_argument("--nanok2", metavar="CMD", nargs="?", const="status",
                    help="KORG nanoKONTROL2 layout: status (default; --json), apply or off")
+    p.add_argument("--vault", metavar="CMD", nargs="?", const="status",
+                   help="NIRUVAULT project sync script: status (default; --json), apply, off or auto")
     p.add_argument("--pedal", metavar="CMD", nargs="+",
                    help="FCB1010 pedal layout: show, learn [0|1|exp|all], reset or apply")
     p.add_argument("--pedal-port", metavar="NAME",
@@ -2114,6 +2164,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_keys(args.keys, json_out=args.json)
     if args.nanok2:
         return action_nanok2(args.nanok2, json_out=args.json)
+    if args.vault:
+        return action_vault(args.vault, json_out=args.json)
     if args.pedal:
         return action_pedal(args.pedal, json_out=args.json, port=args.pedal_port, yes=args.yes)
     if args.defaults_status:

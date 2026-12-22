@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.8.0
+
+- New: NIRUVAULT, the NIRUX program that keeps DAW projects the same on
+  several computers, in REAPER. `nirux_vault.lua`, started from its own
+  block in `Scripts/__startup.lua`, looks at the project tabs twice a
+  second and runs `niruvault open` (when a project is opened), `saved`
+  (after a save) and `close` (a tab closed, REAPER quits) in the
+  background through REAPER's `ExecProcess` without waiting. When the vault
+  fetched a newer version and the project is unchanged, it is opened again
+  without a prompt; the vault's warnings ("Open on niruxwork in NIRUDAW
+  since 19:10", conflicts) are desktop notifications, never dialogs.
+- `reaper-suite --vault [status|apply|off]` (`status --json` for programs).
+  install.sh runs `--vault auto`: the script goes in only where niruvault
+  is installed and was not turned off, and an installed one is kept
+  current. uninstall.sh removes it. No REAPER configuration file changes,
+  so it works with REAPER running (from its next start). Without niruvault
+  the script returns at once.
+- Tested with a fake REAPER in Lua, against temporary resource folders in
+  Python, and in REAPER 7.82 itself with a temporary resource folder and a
+  fake `niruvault`.
+
 ## 1.7.0
 
 - New: KORG nanoKONTROL2 support for NIRUX (NIRUNANOK2), the REAPER side

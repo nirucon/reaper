@@ -18,6 +18,8 @@ if [[ -x "${HOME}/.local/bin/reaper-suite" ]]; then
   # NIRUX Auto Color: its scripts and its block in __startup.lua. Colours on
   # tracks and the studio defaults in reaper.ini stay.
   "${HOME}/.local/bin/reaper-suite" --autocolor-remove </dev/null >/dev/null 2>&1 || true
+  # The NIRUVAULT script and its start block (projects and the vault stay).
+  "${HOME}/.local/bin/reaper-suite" --vault remove </dev/null >/dev/null 2>&1 || true
 fi
 rm -f "${HOME}/.local/bin/reaper-suite" "${HOME}/.local/share/applications/reaper-suite.desktop"
 rm -rf "${HOME}/.local/share/reaper-suite"

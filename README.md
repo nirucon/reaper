@@ -101,6 +101,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --pedal reset` | Remove the learned pedal bindings (yours come back) |
 | `reaper-suite --nanok2` | The KORG nanoKONTROL2 layout and MIDI input, offline (`--json` for programs) |
 | `reaper-suite --nanok2 apply` / `off` | Write the nanoKONTROL2 layout now / remove exactly what it added |
+| `reaper-suite --vault` | The NIRUVAULT script: installed or not, niruvault found or not (`--json` for programs) |
+| `reaper-suite --vault apply` / `off` | Install the NIRUVAULT script now / remove it and keep it out |
 | `reaper-suite --autocolor` | Install or update NIRUX Auto Color only |
 | `reaper-suite --autocolor-remove` | Remove NIRUX Auto Color (the colours on your tracks stay) |
 | `reaper-suite --setup` | Full guided setup: everything above, step by step |
@@ -941,6 +943,44 @@ MARKER SET at 3.4 s while playing, REW 5.4 s to 2.4 s, FF 4.2 s to 7.2 s,
 STOP, MARKER < and >, REC recording), and the feedback file followed every
 change. `--nanok2 off` restored `reaper.ini` and `reaper-kb.ini` to their
 state before.
+
+## NIRUVAULT (NIRUX project sync)
+
+```sh
+reaper-suite --vault                # status: the script, its start block, the niruvault program
+reaper-suite --vault status --json  # the same for programs
+reaper-suite --vault apply          # install the script (works from REAPER's next start)
+reaper-suite --vault off            # remove it; install.sh will not bring it back
+reaper-suite --vault auto           # what install.sh runs: only where niruvault is installed
+```
+
+NIRUVAULT is the NIRUX program that keeps DAW projects the same on several
+computers. reaper-suite's part is one script, `Scripts/NIRUX/nirux_vault.lua`,
+started from its own marked block in `Scripts/__startup.lua`. Twice a second
+it looks at REAPER's project tabs and, always in the background (REAPER
+never waits for it):
+
+- a project opened in a tab: `niruvault open PROJECT.RPP --app reaper --json`.
+  When the vault fetched a newer version and the project is unchanged
+  here (and REAPER is not playing or recording), the script opens it again without a prompt, so REAPER shows the
+  newest. If you changed it already, a notification asks you to open it
+  again instead;
+- a save (the project goes from changed to saved): `niruvault saved`;
+- a tab closed, or REAPER quits: `niruvault close`.
+
+What the vault answers comes as a desktop notification (`notify-send`):
+"Fetched the newest version from NIRUVAULT", "Open on niruxwork in NIRUDAW
+since 19:10" (urgent: the project is open on another computer, save in one
+place only) or "Changed here and elsewhere: both kept, choose in
+NIRUVAULT". Never a dialog. Unsaved new projects are left alone.
+
+Without `niruvault` the script stops as REAPER starts, and install.sh does
+not install it at all. Nothing in `reaper.ini` or `reaper-kb.ini` changes,
+so `--vault apply` and `off` work while REAPER runs; the change counts from
+REAPER's next start. The background commands run through small scripts in
+`$XDG_RUNTIME_DIR/niruvault-reaper/` that remove themselves. Checked in
+REAPER 7.82 (Lua 5.4) with a temporary resource folder and a fake
+`niruvault`: open, a fetched newer version opened again, save, quit.
 
 ## Backup and restore
 
