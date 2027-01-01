@@ -1300,6 +1300,20 @@ def install_icon(distro: Distro, *, prefix: Path | None = None) -> str | None:
     return None
 
 
+# reaper-suite's own launcher, and the block it carries (reaperdevice.py):
+# before REAPER starts, a gone ALSA device switches REAPER to JACK.
+SHIM_MARK = "# reaper-suite launcher"
+AUDIO_DEVICE_HOOK_BEGIN = "# >>> reaper-suite audio device check >>>"
+AUDIO_DEVICE_HOOK_END = "# <<< reaper-suite audio device check <<<"
+AUDIO_DEVICE_HOOK_BLOCK = f"""{AUDIO_DEVICE_HOOK_BEGIN}
+# When REAPER's ALSA device is gone (the interface moved to another
+# computer), switch REAPER to JACK before it starts. Never stops REAPER from
+# starting. 'reaper-suite --audio-device off' turns it off.
+if [ -x "$HOME/.local/bin/reaper-suite" ]; then "$HOME/.local/bin/reaper-suite" --audio-device launch </dev/null || :; fi
+{AUDIO_DEVICE_HOOK_END}
+"""
+
+
 def ensure_path_shim(prefix: Path | None = None) -> Path | None:
     """Make a per-user launcher, using PipeWire's JACK wrapper when available."""
     prefix = prefix or DEFAULT_PREFIX
@@ -1315,12 +1329,12 @@ def ensure_path_shim(prefix: Path | None = None) -> Path | None:
                 return None
             link.unlink()
         elif link.exists():
-            if not link.is_file() or "# reaper-suite launcher" not in link.read_text(errors="replace"):
+            if not link.is_file() or SHIM_MARK not in link.read_text(errors="replace"):
                 return None
         wrapper = have("pw-jack")
         if wrapper:
-            link.write_text("#!/bin/sh\n# reaper-suite launcher\nexec " + shlex.quote(wrapper) + " "
-                            + shlex.quote(str(binary)) + ' "$@"\n')
+            link.write_text("#!/bin/sh\n" + SHIM_MARK + "\n" + AUDIO_DEVICE_HOOK_BLOCK + "exec "
+                            + shlex.quote(wrapper) + " " + shlex.quote(str(binary)) + ' "$@"\n')
             link.chmod(0o755)
         else:
             if link.exists():

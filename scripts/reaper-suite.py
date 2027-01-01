@@ -39,6 +39,7 @@ SELF_BRANCH = os.environ.get("REAPER_SUITE_BRANCH") or "main"
 SELF_FILES = ("scripts/reaper-suite.py", "scripts/reaperlib.py", "scripts/reaperprofiles.py",
               "scripts/reapertui.py", "scripts/reaperstudio.py", "scripts/reaperkeys.py",
               "scripts/reaperalsa.py", "scripts/reapernanok2.py", "scripts/reapervault.py",
+              "scripts/reaperdevice.py",
               "scripts/lua/nirux_autocolor.lua", "scripts/lua/nirux_autocolor_toggle.lua",
               "scripts/lua/nirux_autocolor_recolor.lua", "scripts/lua/nirux_status.lua",
               "scripts/lua/nirux_send_to_masterlab.lua", "scripts/lua/nirux_send_to_masterlab_run.lua",
@@ -1913,6 +1914,112 @@ def action_vault(cmd: str, *, json_out: bool = False) -> int:
     return res.code
 
 
+def action_audio_device(cmd: str, *, json_out: bool = False) -> int:
+    """REAPER's ALSA device gone: switch to JACK (reaperdevice.py)."""
+    import json
+    try:
+        import reaperdevice as dev
+    except ImportError:
+        # A self-update from an older version that has not fetched it yet.
+        if (cmd or "").lower() == "launch":
+            return 0
+        tui.warn("reaperdevice.py is missing: run ./install.sh or reaper-suite --self-update again.")
+        return 1
+    cmd = (cmd or "status").lower()
+    if cmd == "launch":
+        # From the REAPER launcher: one line per switch, never a failure.
+        try:
+            res = dev.switch()
+        except Exception as exc:  # noqa: BLE001 - REAPER must start anyway
+            print(f"reaper-suite: audio device check failed: {exc}", file=sys.stderr)
+            return 0
+        for line in res.notices:
+            print(line, file=sys.stderr)
+            dev.notify(line)
+        for line in res.failed:
+            print(f"reaper-suite: could not: {line}", file=sys.stderr)
+        return 0
+    if cmd == "status":
+        st = dev.status()
+        if json_out:
+            print(json.dumps(st, indent=2))
+            return 0
+        tui.header("REAPER's audio device")
+        tui.kv("ALSA to JACK", "off (reaper-suite --audio-device on)" if st["off"]
+               else "on: a gone ALSA device switches REAPER to JACK when it starts")
+        iface = st["interface"]
+        tui.kv("Interface", f"{iface['name']} ({iface['card']}): {iface['nch_in']} in, {iface['nch_out']} out"
+               if iface else "none found (no USB card with inputs and outputs)")
+        for name, state in st["launchers"].items():
+            if state != "missing":
+                tui.kv(f"Launcher {name}", {"on": "checks the device before REAPER starts",
+                                            "off": "no check (reaper-suite --audio-device apply)",
+                                            "outdated": "an older check (reaper-suite --audio-device apply)",
+                                            "unsupported": "not a launcher this can change"}.get(state, state))
+        if not st["dirs"]:
+            tui.info("No REAPER configuration (reaper.ini) yet: start REAPER once first.")
+        for d in st["dirs"]:
+            print()
+            tui.kv("Configuration", d["path"])
+            if "error" in d:
+                tui.warn(d["error"])
+                continue
+            devices = ", ".join(sorted(set(d["devices"].values()))) or "none named"
+            words = {
+                "jack": "JACK (PipeWire): nothing to do",
+                "other": f"audio system {d['mode']}: not ALSA, nothing to do",
+                "alsa-ok": f"ALSA, {devices}: connected",
+                "unknown": f"ALSA, {devices}: not one card, left alone",
+                "gone": f"ALSA, {' and '.join(d['missing'])} is GONE: switches to JACK at the next start "
+                        "(or reaper-suite --audio-device apply)",
+            }
+            tui.kv("Audio", words.get(d["state"], d["state"]))
+            if d["changes"]:
+                tui.kv("Will set", ", ".join(f"{k}={v}" for k, v in d["changes"].items()))
+        return 0
+    if cmd in ("off", "on"):
+        state = dev.load_state()
+        state["off"] = cmd == "off"
+        dev.save_state(state)
+        if json_out:
+            print(json.dumps({"ok": True, "off": cmd == "off"}))
+        elif cmd == "off":
+            tui.ok("ALSA to JACK off: REAPER keeps its ALSA device even when it is gone.")
+        else:
+            tui.ok("ALSA to JACK on: a gone ALSA device switches REAPER to JACK when it starts.")
+        return 0
+    if cmd not in ("apply", "auto", "remove"):
+        tui.warn("Use --audio-device status, apply, off or on.")
+        return 2
+    done: list[str] = []
+    failed: list[str] = []
+    skipped: list[str] = []
+    try:
+        if cmd == "remove":
+            done += dev.remove_hooks()
+        elif cmd == "apply" or not dev.is_off():
+            done += dev.install_hooks()
+    except OSError as exc:
+        failed.append(str(exc))
+    if cmd == "apply":
+        res = dev.switch()
+        done += res.notices
+        skipped += res.skipped
+        failed += res.failed
+    if json_out:
+        print(json.dumps({"ok": not failed, "done": done, "skipped": skipped, "failed": failed}, indent=2))
+        return 1 if failed else 0
+    for line in done:
+        tui.ok(line)
+    for line in skipped:
+        tui.dim(f"skipped: {line}")
+    for line in failed:
+        tui.warn(f"could not: {line}")
+    if cmd == "apply" and not done and not failed and not skipped:
+        tui.ok("Nothing to change: REAPER's audio device is there (or REAPER uses JACK).")
+    return 1 if failed else 0
+
+
 def action_pedal_show(*, json_out: bool = False) -> int:
     dirs = keys.resource_dirs()
     if json_out:
@@ -2098,6 +2205,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="KORG nanoKONTROL2 layout: status (default; --json), apply or off")
     p.add_argument("--vault", metavar="CMD", nargs="?", const="status",
                    help="NIRUVAULT project sync script: status (default; --json), apply, off or auto")
+    p.add_argument("--audio-device", metavar="CMD", nargs="?", const="status",
+                   help="REAPER's ALSA device gone: switch to JACK. status (default; --json), "
+                        "apply, off, on, launch (from the REAPER launcher)")
     p.add_argument("--pedal", metavar="CMD", nargs="+",
                    help="FCB1010 pedal layout: show, learn [0|1|exp|all], reset or apply")
     p.add_argument("--pedal-port", metavar="NAME",
@@ -2166,6 +2276,8 @@ def main(argv: list[str] | None = None) -> int:
         return action_nanok2(args.nanok2, json_out=args.json)
     if args.vault:
         return action_vault(args.vault, json_out=args.json)
+    if args.audio_device:
+        return action_audio_device(args.audio_device, json_out=args.json)
     if args.pedal:
         return action_pedal(args.pedal, json_out=args.json, port=args.pedal_port, yes=args.yes)
     if args.defaults_status:

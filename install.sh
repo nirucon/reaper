@@ -25,7 +25,7 @@ fi
 
 mkdir -p "${BIN_DIR}" "${SHARE_DIR}" "${APPLICATIONS}"
 
-for m in reaperlib reaperprofiles reapertui reaperstudio reaperkeys reaperalsa reapernanok2 reapervault; do
+for m in reaperlib reaperprofiles reapertui reaperstudio reaperkeys reaperalsa reapernanok2 reapervault reaperdevice; do
   install -m 0644 "${SOURCE_DIR}/scripts/${m}.py" "${SHARE_DIR}/${m}.py"
 done
 install -m 0755 "${SOURCE_DIR}/scripts/reaper-suite.py" "${SHARE_DIR}/reaper-suite.py"
@@ -61,6 +61,10 @@ python3 "${SHARE_DIR}/reaper-suite.py" --autocolor-refresh </dev/null >/dev/null
 # NIRUVAULT: the script goes in only where niruvault is installed (and was
 # not turned off with --vault off); an installed one is kept current.
 python3 "${SHARE_DIR}/reaper-suite.py" --vault auto </dev/null >/dev/null 2>&1 || true
+
+# REAPER's audio device: the launcher (reaper-daw, or reaper-suite's own)
+# switches REAPER to JACK when its ALSA device is gone. Honours --audio-device off.
+python3 "${SHARE_DIR}/reaper-suite.py" --audio-device auto </dev/null >/dev/null 2>&1 || true
 
 if command -v update-desktop-database >/dev/null; then
   update-desktop-database "${APPLICATIONS}" 2>/dev/null || true
