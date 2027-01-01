@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 (2027-01-01)
 
 - New: when REAPER uses ALSA (`linux_audio_mode=1`) and the card named in
   `alsa_indev`/`alsa_outdev` is gone (an interface moved to another
