@@ -20,6 +20,8 @@ if [[ -x "${HOME}/.local/bin/reaper-suite" ]]; then
   "${HOME}/.local/bin/reaper-suite" --autocolor-remove </dev/null >/dev/null 2>&1 || true
   # The NIRUVAULT script and its start block (projects and the vault stay).
   "${HOME}/.local/bin/reaper-suite" --vault remove </dev/null >/dev/null 2>&1 || true
+  # The audio device check in the REAPER launcher (reaper.ini stays).
+  "${HOME}/.local/bin/reaper-suite" --audio-device remove </dev/null >/dev/null 2>&1 || true
 fi
 rm -f "${HOME}/.local/bin/reaper-suite" "${HOME}/.local/share/applications/reaper-suite.desktop"
 rm -rf "${HOME}/.local/share/reaper-suite"

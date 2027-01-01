@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- New: when REAPER uses ALSA (`linux_audio_mode=1`) and the card named in
+  `alsa_indev`/`alsa_outdev` is gone (an interface moved to another
+  computer, as the UMC1820 from othala to studio), reaper-suite switches
+  REAPER to JACK before it starts: `linux_audio_mode=0`, and
+  `linux_audio_nch_in`/`nch_out` set to the connected interface's channel
+  counts (from `/proc/asound/cardN/stream0`), with a timestamped backup
+  `reaper.ini.before-jack-...` and a one-line notice (terminal and desktop
+  notification). Before, REAPER started silently without sound. Never while
+  REAPER runs, never while a named device is there, never for names such
+  as `default`; the ALSA keys stay so REAPER can switch back.
+- `reaper-suite --audio-device [status|apply|off|on]` (`status --json` for
+  programs); `launch` is what the REAPER launcher runs. install.sh puts a
+  marked block before the final `exec` of `~/.local/bin/reaper-daw` (with a
+  backup) and of reaper-suite's own `reaper` launcher; uninstall.sh takes it
+  out. `off` (or REAPER_SUITE_NO_JACK_FALLBACK=1) turns it off.
+- Tested against a fake `/proc/asound` (othala's cards: a webcam, a MIDI
+  keyboard, a USB microphone and a Scarlett 4i4), fake reaper.ini files and
+  fake launchers run in a real shell (`tests/test_device.py`).
+
 ## 1.8.0
 
 - New: NIRUVAULT, the NIRUX program that keeps DAW projects the same on

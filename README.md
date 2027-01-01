@@ -103,6 +103,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `reaper-suite --nanok2 apply` / `off` | Write the nanoKONTROL2 layout now / remove exactly what it added |
 | `reaper-suite --vault` | The NIRUVAULT script: installed or not, niruvault found or not (`--json` for programs) |
 | `reaper-suite --vault apply` / `off` | Install the NIRUVAULT script now / remove it and keep it out |
+| `reaper-suite --audio-device` | REAPER's ALSA device: there, gone (switches to JACK at the next start) or not ALSA; the connected interface's channels (`--json` for programs) |
+| `reaper-suite --audio-device apply` / `off` / `on` | Put the check in the REAPER launcher and switch a gone ALSA device to JACK now / never switch / switch again |
 | `reaper-suite --autocolor` | Install or update NIRUX Auto Color only |
 | `reaper-suite --autocolor-remove` | Remove NIRUX Auto Color (the colours on your tracks stay) |
 | `reaper-suite --setup` | Full guided setup: everything above, step by step |
@@ -981,6 +983,53 @@ REAPER's next start. The background commands run through small scripts in
 `$XDG_RUNTIME_DIR/niruvault-reaper/` that remove themselves. Checked in
 REAPER 7.82 (Lua 5.4) with a temporary resource folder and a fake
 `niruvault`: open, a fetched newer version opened again, save, quit.
+
+## ALSA device gone: REAPER switches to JACK
+
+REAPER on ALSA (`linux_audio_mode=1` in reaper.ini) opens the card named in
+`alsa_indev` and `alsa_outdev` itself. When that card is gone (the interface
+moved to another computer, is unplugged or was renamed), REAPER starts with
+no sound and hardly says why. reaper-suite notices it before REAPER starts
+and switches REAPER to JACK, which PipeWire serves with whatever interface
+is connected:
+
+```sh
+reaper-suite --audio-device                # status: mode, devices, the interface, the launcher
+reaper-suite --audio-device status --json  # the same for programs
+reaper-suite --audio-device apply          # the launcher check, and switch now if a device is gone
+reaper-suite --audio-device off            # never switch (REAPER_SUITE_NO_JACK_FALLBACK=1 too)
+reaper-suite --audio-device on             # switch again
+```
+
+What a switch does, with REAPER closed only (REAPER writes reaper.ini when
+it quits, so nothing happens while it runs):
+
+- `linux_audio_mode=0` (JACK);
+- `linux_audio_nch_in` and `linux_audio_nch_out` set to the connected
+  interface's channel counts when they are known: the USB card with both
+  inputs and outputs and the most channels, from
+  `/proc/asound/cardN/stream0` (6 in and 4 out for a Scarlett 4i4, 18 and
+  20 for a UMC1820; a webcam or a MIDI keyboard never counts, and two equal
+  cards are not guessed);
+- a backup next to it, `reaper.ini.before-jack-YYYYMMDD-HHMMSS`;
+- one line that says so, in the terminal and as a desktop notification:
+  `REAPER: the ALSA device hw:UMC1820 is gone, switched REAPER to JACK
+  (PipeWire) with 6 in / 4 out (Scarlett 4i4 USB); backup
+  reaper.ini.before-jack-20270101-120000`.
+
+Nothing else in reaper.ini changes: `alsa_indev` and `alsa_outdev` stay, so
+REAPER's Preferences can switch back. It never switches while a named
+device is there, or for a name that is not one card (`default`,
+`pipewire`), or when one of two named devices is still there.
+
+When REAPER starts: install.sh (`--audio-device auto`) and `apply` put a
+marked block before the final `exec` of the REAPER launcher
+`~/.local/bin/reaper-daw` (the launcher NIRUX hosts use; a backup
+`reaper-daw.before-reaper-suite` is kept once) and of reaper-suite's own
+`~/.local/bin/reaper` launcher. The block runs `reaper-suite --audio-device
+launch`, which takes about 0.1 s and always lets REAPER start, whatever
+happens. A symlink (`reaper -> reaper-daw`) is left alone: its target has
+the block. uninstall.sh takes the block out again.
 
 ## Backup and restore
 
